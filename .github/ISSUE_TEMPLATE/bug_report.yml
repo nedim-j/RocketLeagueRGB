@@ -9,20 +9,20 @@ body:
     validations:
       required: true
   - type: input
-    id: keyboard
+    id: device
     attributes:
-      label: Keyboard (model and `lsusb` ID)
-      placeholder: CHERRY MX BOARD 3.0S FL RGB, 046a:0079
+      label: Device (model and `lsusb` ID)
+      placeholder: "Device name as OpenRGB shows it, and its USB ID (e.g. 1234:abcd)"
     validations:
       required: true
   - type: input
     id: system
     attributes:
-      label: Distribution, RocketLeagueRGB version, OpenRGB version
+      label: Distribution, plugin version, OpenRGB version
       placeholder: Fedora 44, 0.1.0, 1.0rc2
   - type: textarea
     id: log
     attributes:
       label: Log
-      description: "`journalctl --user -u rocketleague-rgb -n 100`, or the output of `rocketleague-rgb -v`. Remove player names if you like."
+      description: "`journalctl --user --since today | grep RocketLeagueRGB`, or OpenRGB's output when started from a terminal. Remove player names if you like."
       render: text

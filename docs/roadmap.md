@@ -1,68 +1,30 @@
 # Roadmap
 
-Plans, roughly in order. Ideas and help are welcome: please open an issue.
+Plans for the plugin as a whole, roughly in order. Work for a single device is
+on that device's page in [devices](devices/README.md).
 
-## Now: 0.x, Linux, one keyboard
+Ideas and help are welcome: please open an issue.
+
+## Done
 
 - [x] Match events as effects, through the official Stats API
-- [x] CHERRY MX BOARD 3.0S FL RGB with confirmed USB writes
-- [ ] Packages: AUR, Fedora COPR
-- [ ] Find out whether colour changes wear the keyboard's memory
+- [x] An OpenRGB plugin with everything inside OpenRGB: on/off (also in the
+      tray menu), Set up, choosing yourself, Undo, every effect with colours,
+      timings and a preview, and a live picture of the device
+- [x] Keyboards: keys found by their LED names ("Key: F1"), with tables for
+      keyboards that only number their lights
+- [x] The device's own lighting back after a match, from an OpenRGB profile
+- [x] Tested on real hardware in real matches
 
-## Next: any keyboard OpenRGB supports
+## Next
 
-[OpenRGB](https://openrgb.org) controls thousands of RGB devices on Linux,
-Windows and macOS.
-
-- [ ] Draw effects through the OpenRGB SDK for any keyboard, matching keys by
-      their LED names ("Key: F1") instead of fixed positions
-- [ ] Keep the direct driver for keyboards where OpenRGB has problems
-- [ ] Report the two Cherry bugs found here to OpenRGB, with fixes:
-      the keyboard listed twice
-      ([#6017](https://gitlab.com/CalcProgrammer1/OpenRGB/-/issues/6017)) and
-      replies not being matched to packets
-
-## Goal: everything inside OpenRGB, as a plugin
-
-OpenRGB plugins are libraries (`.so` on Linux, `.dll` on Windows) that get their
-own tab in the OpenRGB window and can add entries to its tray menu. OpenRGB
-installs and removes them under Settings → Plugins. The plugin has to be written
-in C++ with Qt, against OpenRGB's plugin API (version 4 in OpenRGB 1.0).
-
-Planned layout of the "Rocket League" tab:
-
-| Part | Does |
-|---|---|
-| On/off switch | Starts and stops the effects; also in the tray menu |
-| Status | Game connected? Which player are you? Keyboard found? |
-| Setup button | Switches the game's Stats API on, with a backup of its file |
-| "Which player am I?" | Picks you from the players of the current match |
-| Effects list | On/off, colour picker and "Preview" button for every effect |
-| Undo button | Restores the game's file and resets all settings, ready to set up again |
-
-What OpenRGB already provides:
-
-- **Start at system start:** OpenRGB's "Start at Login" and "Start Minimized"
-  settings, plus a plugin setting for whether the effects start switched on.
-- **Uninstall:** Settings → Plugins → "Remove Plugin", after the undo button.
-- **Keyboard access:** OpenRGB's own drivers and udev rules, so no separate
-  service and no extra udev rule.
-
-Steps:
-
-- [ ] Build environment: OpenRGB's plugin headers, Qt, CMake; an empty plugin
-      that shows a tab in OpenRGB 1.0
-- [ ] Port the effect engine (`effects.py`) and the player to C++; turn the
-      Python tests and `tests/data/bot_match.jsonl` into C++ tests
-- [ ] Stats API client in C++ (Qt WebSockets)
-- [ ] The tab: on/off, status, setup, player selection, effects list
-- [ ] Fix the Cherry bugs in OpenRGB itself, so the plugin can use OpenRGB's
-      driver: replies matched to packets, and the keyboard listed twice
-      ([#6017](https://gitlab.com/CalcProgrammer1/OpenRGB/-/issues/6017))
-- [ ] Any keyboard: keys found by their LED names ("Key: F1")
-- [ ] Release builds for Linux; later Windows (same code)
-
-The Python version stays until the plugin can do everything it does.
+- [ ] Several devices at once, such as a keyboard and a game controller's
+      light bar. Each device type gets effects that suit it: a light bar has
+      one colour, a keyboard has rows of keys.
+- [ ] Release builds for Linux; packages (AUR, Fedora COPR)
+- [ ] Windows (same code, untested)
+- [ ] Keep writes to devices low; find out whether colour changes wear a
+      device's memory
 
 ## Ideas
 

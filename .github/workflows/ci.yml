@@ -11,16 +11,12 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-          allow-prereleases: true
-      - run: pip install -e '.[dev]'
-      - run: ruff check .
-      - run: pytest
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build qtbase5-dev
+      - run: scripts/get-openrgb.sh
+      - run: cmake -B build -G Ninja -DOPENRGB_DIR="$PWD/third_party/OpenRGB"
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen

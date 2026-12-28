@@ -1,11 +1,8 @@
-.venv/
-__pycache__/
-*.egg-info/
-.pytest_cache/
-.ruff_cache/
-dist/
 build/
 # Recordings contain player names and IDs.
 recordings/
 *.jsonl
 !tests/data/*.jsonl
+
+# OpenRGB source for building the plugin (scripts/get-openrgb.sh)
+third_party/

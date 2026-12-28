@@ -1,3 +1,0 @@
-# Lets the logged-in user write to the CHERRY MX BOARD 3.0S FL RGB (046a:0079).
-# Not needed if OpenRGB's udev rules are installed: they do the same.
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="046a", ATTRS{idProduct}=="0079", TAG+="uaccess"
