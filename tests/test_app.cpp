@@ -235,8 +235,8 @@ private Q_SLOTS:
 
     void drawsOnKeyboardsAndControllersButNotOnOtherDevices()
     {
-        Fixture f;
         FakePad pad, board;
+        Fixture f;
         f.app->setDevices({{&f.device, referenceKeyboard()},
                            {&pad, oneLight("Pad", DeviceKind::Gamepad, "HID: 2")},
                            {&board, oneLight("Mainboard", DeviceKind::Other, "I2C: 1")}});
@@ -252,8 +252,8 @@ private Q_SLOTS:
 
     void aModelListedTwiceIsUsedOnce()
     {
-        Fixture f;
         FakeDevice twin;
+        Fixture f;
         DeviceInfo second = referenceKeyboard();
         second.location = "HID: 9";
         f.app->setDevices({{&f.device, referenceKeyboard()}, {&twin, second}});
@@ -263,8 +263,8 @@ private Q_SLOTS:
 
     void aDeviceSwitchedOnDuringAMatchShowsItAtOnce()
     {
-        Fixture f;
         FakePad board;
+        Fixture f;
         const DeviceInfo info = oneLight("Mainboard", DeviceKind::Other, "I2C: 1");
         f.app->setDevices({{&f.device, referenceKeyboard()}, {&board, info}});
         f.app->feed("UpdateState", myState());
@@ -278,8 +278,8 @@ private Q_SLOTS:
 
     void effectsCanBeOffOnOneDevice()
     {
-        Fixture f;
         FakePad pad;
+        Fixture f;
         const DeviceInfo info = oneLight("Pad", DeviceKind::Gamepad, "HID: 2");
         f.app->setDevices({{&f.device, referenceKeyboard()}, {&pad, info}});
         f.app->changeDevice(deviceId(info), [](DeviceSettings& d) { d.enabled["team_base"] = false; });
@@ -303,8 +303,8 @@ private Q_SLOTS:
 
     void gameControllersArePaintedAgainNowAndThen()
     {
-        Fixture f;
         FakePad pad;
+        Fixture f;
         const DeviceInfo info = oneLight("Pad", DeviceKind::Gamepad, "HID: 2");
         f.app->setDevices({{&pad, info}});
         QCOMPARE(f.app->deviceSettings(deviceId(info)).repeatSeconds, App::GAMEPAD_REPEAT_SECONDS);
@@ -322,8 +322,8 @@ private Q_SLOTS:
 
     void boostFadesOnADeviceWithoutKeys()
     {
-        Fixture f([](Settings& s) { s.enabled["boost"] = true; });
         FakePad pad;
+        Fixture f([](Settings& s) { s.enabled["boost"] = true; });
         const DeviceInfo info = oneLight("Pad", DeviceKind::Gamepad, "HID: 2");
         f.app->setDevices({{&pad, info}});
         QCOMPARE(f.app->deviceSettings(deviceId(info)).boostKeys, QString("fade"));
