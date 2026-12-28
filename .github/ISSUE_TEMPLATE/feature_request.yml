@@ -1,0 +1,15 @@
+name: Idea or new effect
+description: Suggest an effect, a setting or keyboard support
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should happen, and when?
+      description: For effects, say which moment in the game and what the keyboard should show.
+    validations:
+      required: true
+  - type: input
+    id: keyboard
+    attributes:
+      label: For keyboard support, the model and its `lsusb` ID

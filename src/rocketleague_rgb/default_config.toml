@@ -1,0 +1,63 @@
+# RocketLeagueRGB settings.
+#
+# Copy only what you want to change to ~/.config/rocketleague-rgb/config.toml
+# (`rocketleague-rgb setup` creates that file). Colours are hex RGB, without #.
+
+[player]
+# Your ID as "Platform|Uid|Splitscreen", e.g. "Steam|76561190000000000|0".
+# The log shows all IDs at the start of a match while this is empty.
+primary_id = ""
+# Your in-game name, used only without an ID (case does not matter).
+name = ""
+
+[game]
+# Rocket League's Stats API. Port 0 switches that connection off.
+host = "127.0.0.1"
+web_port = 49124
+tcp_port = 49123
+
+[keyboard]
+# Hard limit. The keyboard might store every change in its memory.
+max_writes_per_second = 10
+# Lighting after a match when OpenRGB cannot be asked for yours.
+fallback_color = "FFFFFF"
+
+[openrgb]
+# Only asked for your normal lighting, to put it back after a match.
+host = "127.0.0.1"
+port = 6742
+device = "MX BOARD 3.0S"
+
+[colors]
+blue = "0040FF"
+orange = "FF5000"
+own_goal_scored = "FFFFFF"   # mixed with your team colour when YOU score
+crossbar = "FF0000"
+crossbar_goal = "00FF00"     # your team scores off the bar
+save = "00FFC0"
+assist = "FFD000"
+countdown = "FFFFFF"
+go = "00FF00"
+overtime = "FF00A0"
+final_seconds = "FFD000"
+final_three = "FF0000"
+boost = "FFFF00"
+score_tens = "FFFFFF"        # tens digit, from 10 goals on
+win = "00FF00"
+loss = "600000"
+# Demolitions use the team colour of whoever was demolished.
+
+[effects]
+team_base = true
+goal = true
+save = true
+assist = true
+demo = true
+demolished = true            # also dark until you respawn
+countdown = true             # includes the green "go"
+crossbar = true
+overtime = true
+match_end = true
+final_seconds = true         # one pulse per second from 10 to 1
+boost = true                 # F1 to F12 as a boost bar
+score = true                 # blue on the number row, orange on the numpad
