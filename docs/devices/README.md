@@ -12,15 +12,31 @@ If your device works, or doesn't, please
 | Device | Type | USB ID | Status | Notes |
 |---|---|---|---|---|
 | CHERRY MX BOARD 3.0S FL RGB | Keyboard | `046a:0079` | Tested in real matches, OpenRGB 1.0rc2 | [notes](cherry-mx-board-3.0s.md) |
+| Sony DualShock 4 | Game controller | `054c:09cc` | Works in real matches, OpenRGB 1.0rc2 | [notes](sony-dualshock-4.md) |
 
 ## What a device needs
 
 The plugin draws through OpenRGB. A device works if OpenRGB can set its
 lights one by one (a "Direct" or per-LED mode).
 
-Right now the plugin draws on one device at a time, and is made for
-keyboards. Drawing on several devices at once, such as a keyboard and a
-controller's light bar, is planned (see the [roadmap](../roadmap.md)).
+It draws on several devices at once. Keyboards and game controllers are used
+by default, each model once (OpenRGB lists some twice). Other devices, such
+as a mainboard or a mouse, are used once ticked under Setup → Devices.
+
+| Device has | Team colour and flashes | Boost | Score |
+|---|---|---|---|
+| Keys with names, or a key table | Yes | A bar on a row of keys | On the number keys |
+| Rows of lights | Yes | A bar on a row | No |
+| A few lights | Yes | The whole device fades to the boost colour | No |
+
+## After a match
+
+Each device gets its own lighting back:
+
+1. from an OpenRGB profile that has the device (see the README);
+2. otherwise, for devices with only a per-LED mode, from the colour Linux
+   gave them, if Linux shows it (e.g. a game controller's light bar);
+3. otherwise, the mode and colours OpenRGB had before the match.
 
 ## Keyboards: how keys are found
 

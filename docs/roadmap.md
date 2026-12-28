@@ -15,12 +15,14 @@ Ideas and help are welcome: please open an issue.
       keyboards that only number their lights
 - [x] The device's own lighting back after a match, from an OpenRGB profile
 - [x] Tested on real hardware in real matches
+- [x] Several devices at once, such as a keyboard and a game controller's
+      light bar, with effects that suit each: a bar on keys, a fade on a
+      light bar
+- [x] Effects for each device on their own: e.g. flashes only on the
+      keyboard, the team colour only on the controller
 
 ## Next
 
-- [ ] Several devices at once, such as a keyboard and a game controller's
-      light bar. Each device type gets effects that suit it: a light bar has
-      one colour, a keyboard has rows of keys.
 - [ ] Release builds for Linux; packages (AUR, Fedora COPR)
 - [ ] Windows (same code, untested)
 - [ ] Keep writes to devices low; find out whether colour changes wear a

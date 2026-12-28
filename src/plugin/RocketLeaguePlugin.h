@@ -5,8 +5,11 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QHash>
 #include <QString>
 #include <memory>
+#include <mutex>
+#include <vector>
 
 namespace rl {
 class App;
@@ -38,18 +41,19 @@ private:
     static void onDetectionEnd(void* self);
 
     void refreshDevices();
-    void useKeyboard(RGBController* controller);
-    void chooseKeyboard(int index);
     void refreshProfile();
+    void refreshProblems();
+    OpenRGBDevice* deviceById(const QString& id) const;
     void syncMenu();
 
     ResourceManagerInterface* m_resources = nullptr;
     std::unique_ptr<rl::App> m_app;
-    std::unique_ptr<OpenRGBDevice> m_device;
-    std::vector<RGBController*> m_keyboards;
+    // One per device OpenRGB can set light by light. Callbacks from other
+    // threads go through the list too, hence the lock.
+    mutable std::mutex m_devicesMutex;
+    std::vector<std::unique_ptr<OpenRGBDevice>> m_devices;
     QPointer<RocketLeagueTab> m_tab;
     QMenu* m_menu = nullptr;
     QAction* m_toggle = nullptr;
-    QString m_profile;
-    bool m_profileKnown = false;
+    QHash<QString, QString> m_profiles;  // per device, for the log
 };

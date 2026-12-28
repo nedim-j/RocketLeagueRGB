@@ -250,6 +250,33 @@ private Q_SLOTS:
         QCOMPARE(frame[100], C("orange"));
     }
 
+    void boostFadesTheWholeDevice()
+    {
+        DeviceInfo d;
+        d.name = "Light bar";
+        ZoneInfo z;
+        z.count = 1;
+        d.zones.push_back(z);
+        const Layout bar = buildLayout(d);
+        QCOMPARE(defaultBoostKeys(bar), QString("fade"));
+        EngineConfig c = config({{"score", false}});
+        c.boostKeys = "fade";
+        Engine e(bar, c);
+        auto shown = [&](double boost, const QJsonObject& me = {}) {
+            return tick(e, boost, 0, 0, me).empty() ? OFF : e.base()->expand(1)[0];
+        };
+        QCOMPARE(shown(0), C("orange"));
+        QCOMPARE(shown(100), C("boost"));
+        QCOMPARE(shown(47), mix(C("boost"), C("orange"), 0.5));  // in tenths
+        QVERIFY(e.handle("UpdateState",
+                         {{"Players", QJsonArray{with(ME, {{"bHasCar", true}, {"Boost", 49}})}},
+                          {"Game", QJsonObject{}}},
+                         0)
+                    .empty());  // still half: nothing to write
+        e.handle("StatfeedEvent", statfeed("Demolish", FOE, ME), 0);
+        QCOMPARE(e.base()->expand(1)[0], OFF);  // dark, no boost
+    }
+
     void scoreOnOneRowMixesSharedKeys()
     {
         for (const QString& where : {QString("digits"), QString("numpad")}) {
@@ -533,7 +560,10 @@ private Q_SLOTS:
         const auto choices = boostChoices(l);
         QCOMPARE(choices[0].id, QString("function"));
         QCOMPARE(choices[1].id, QString("digits"));
-        QCOMPARE(int(choices.size()), 2 + 6);
+        QCOMPARE(int(choices.size()), 2 + 6 + 1);  // and "fade"
+        QCOMPARE(choices.back().id, QString("fade"));
+        QVERIFY(boostLeds(l, "fade").empty());
+        QCOMPARE(defaultBoostKeys(l), QString("function"));
         QCOMPARE(int(boostLeds(l, "row:5").size()), int(l.rows[5].size()));
         QCOMPARE(boostLeds(l, "nonsense"), boostLeds(l, "function"));
     }
@@ -596,7 +626,8 @@ private Q_SLOTS:
         const Layout l = buildLayout(d);
         QCOMPARE(l.width, 30.0);
         QCOMPARE(int(boostLeds(l, "function").size()), 30);
-        QCOMPARE(int(boostChoices(l).size()), 1);
+        QCOMPARE(int(boostChoices(l).size()), 2);  // the row, or a fade
+        QCOMPARE(defaultBoostKeys(l), QString("row:0"));
         Engine e(l, config());
         e.handle("UpdateState", state(), 0);
         const auto a = e.handle("CrossbarHit", hit(), 0);

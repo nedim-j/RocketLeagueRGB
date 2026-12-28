@@ -18,6 +18,36 @@ Player::Player(Sink sink, double maxWritesPerSecond, QObject* parent)
         else
             tick();
     });
+    m_followUp.setSingleShot(true);
+    connect(&m_followUp, &QTimer::timeout, this, &Player::refresh);
+    connect(&m_repeat, &QTimer::timeout, this, &Player::refresh);
+}
+
+void Player::setRepeatSeconds(double seconds)
+{
+    const int ms = seconds > 0 ? int(std::lround(std::max(0.5, seconds) * 1000)) : 0;
+    if (ms == 0) {
+        m_repeat.stop();
+        m_repeat.setInterval(0);
+        return;
+    }
+    if (m_repeat.interval() == ms && (m_repeat.isActive() || !(m_shownKnown && m_shown)))
+        return;
+    m_repeat.setInterval(ms);
+    if (m_shownKnown && m_shown)
+        m_repeat.start();
+}
+
+// Sends the picture again. During an effect there is nothing to do: its
+// steps are being written anyway.
+void Player::refresh()
+{
+    if (m_phase != Idle || !m_shownKnown || !m_shown || !m_target)
+        return;
+    m_shownKnown = false;
+    m_stepStart = now();
+    m_hold = -1;
+    attemptWrite();
 }
 
 void Player::setMaxWritesPerSecond(double rate)
@@ -108,7 +138,16 @@ void Player::doWrite()
 {
     m_phase = Idle;
     m_lastWrite = now();
+    const bool takingOver = m_target && !(m_shownKnown && m_shown);
     const bool ok = m_sink(m_target ? &*m_target : nullptr);
+    if (ok && takingOver && !m_shown) {  // was the user's own lighting
+        m_followUp.start(int(FOLLOW_UP_SECONDS * 1000));
+        if (m_repeat.interval() > 0)
+            m_repeat.start();
+    } else if (ok && !m_target) {
+        m_followUp.stop();
+        m_repeat.stop();
+    }
     if (ok) {
         m_shown = m_target;
         m_shownKnown = true;
@@ -143,6 +182,8 @@ void Player::afterWrite(bool ok)
 void Player::shutdown()
 {
     m_timer.stop();
+    m_followUp.stop();
+    m_repeat.stop();
     m_phase = Idle;
     m_pendingWake = false;
     m_base.reset();

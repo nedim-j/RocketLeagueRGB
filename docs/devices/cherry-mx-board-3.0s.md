@@ -22,6 +22,13 @@
 - OpenRGB 1.0rc2's driver doesn't wait for the keyboard's answer to each
   packet, and accepts any report as the answer. While you type, parts of a
   picture can get lost; the next picture fixes them.
+- After a profile's hardware mode (such as "Static") had been on for minutes,
+  the keyboard once ignored the switch to its custom mode at the start of a
+  match, and stayed on its own lighting. Switching effects off and on quickly
+  did the same. Likely cause: OpenRGB loses a mode request made while it is
+  still sending the one before (see CLAUDE.md); the plugin now sets OpenRGB's
+  flag that prevents this. It also sends the mode again with each picture for
+  the first three seconds, and the first picture once more after a second.
 - Its checksum uses a signed `char`. Whether this ever matters is unknown.
 
 ## Open work

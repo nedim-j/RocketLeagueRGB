@@ -7,8 +7,67 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <algorithm>
 
 namespace rl {
+
+namespace {
+
+// The effect settings in a JSON object, as "colors", "effects",
+// "team_colors" and "timing". Unknown names and bad values are left out.
+void readEffects(const QJsonObject& o, QHash<QString, Rgb>& colors, QHash<QString, bool>& enabled,
+                 QHash<QString, bool>& teamColored, QHash<QString, double>& timing)
+{
+    const QJsonObject colorsJson = o.value("colors").toObject();
+    for (auto it = colorsJson.begin(); it != colorsJson.end(); ++it) {
+        Rgb color;
+        const auto& known = defaultColors();
+        const bool isKnown = std::any_of(known.begin(), known.end(),
+                                         [&](const auto& c) { return c.first == it.key(); });
+        if (isKnown && parseHex(it.value().toString(), &color))
+            colors[it.key()] = color;
+    }
+    const QJsonObject enabledJson = o.value("effects").toObject();
+    for (const EffectInfo& effect : effectList())
+        if (enabledJson.value(effect.key).isBool())
+            enabled[effect.key] = enabledJson.value(effect.key).toBool();
+    const QJsonObject teamJson = o.value("team_colors").toObject();
+    for (const QString& key : teamColorEffects())
+        if (teamJson.value(key).isBool())
+            teamColored[key] = teamJson.value(key).toBool();
+    const QJsonObject timingJson = o.value("timing").toObject();
+    for (const Timing& t : timingList())
+        if (timingJson.value(t.key).isDouble())
+            timing[t.key] = std::clamp(timingJson.value(t.key).toDouble(), t.min, t.max);
+}
+
+void writeEffects(QJsonObject& o, const QHash<QString, Rgb>& colors,
+                  const QHash<QString, bool>& enabled, const QHash<QString, bool>& teamColored,
+                  const QHash<QString, double>& timing)
+{
+    QJsonObject colorsJson, enabledJson, teamJson, timingJson;
+    for (auto it = colors.begin(); it != colors.end(); ++it)
+        colorsJson[it.key()] = toHex(it.value());
+    for (auto it = enabled.begin(); it != enabled.end(); ++it)
+        enabledJson[it.key()] = it.value();
+    for (auto it = teamColored.begin(); it != teamColored.end(); ++it)
+        teamJson[it.key()] = it.value();
+    for (auto it = timing.begin(); it != timing.end(); ++it)
+        timingJson[it.key()] = it.value();
+    o["colors"] = colorsJson;
+    o["effects"] = enabledJson;
+    o["team_colors"] = teamJson;
+    o["timing"] = timingJson;
+}
+
+template <class T>
+void overlay(QHash<QString, T>& base, const QHash<QString, T>& own)
+{
+    for (auto it = own.begin(); it != own.end(); ++it)
+        base[it.key()] = it.value();
+}
+
+}  // namespace
 
 Settings Settings::defaults()
 {
@@ -44,75 +103,66 @@ Settings Settings::load(const QString& path, QString* error)
     const QJsonObject player = o.value("player").toObject();
     s.primaryId = player.value("primary_id").toString();
     s.playerName = player.value("name").toString();
-    const QJsonObject device = o.value("keyboard").toObject();
-    s.deviceName = device.value("name").toString();
-    s.deviceLocation = device.value("location").toString();
-    s.boostKeys = device.value("boost_keys").toString(s.boostKeys);
-    const QString score = device.value("score_keys").toString();
-    if (score == "split" || score == "digits" || score == "numpad")
-        s.scoreKeys = score;
+    auto readDevice = [](const QJsonObject& d) {
+        DeviceSettings ds;
+        ds.on = d.value("on").toBool(true);
+        ds.boostKeys = d.value("boost_keys").toString();
+        const QString score = d.value("score_keys").toString();
+        if (score == "split" || score == "digits" || score == "numpad")
+            ds.scoreKeys = score;
+        readEffects(d, ds.colors, ds.enabled, ds.teamColored, ds.timing);
+        ds.repeatSeconds = std::clamp(d.value("repeat_seconds").toDouble(-1), -1.0, 60.0);
+        return ds;
+    };
+    const QJsonObject devices = o.value("devices").toObject();
+    for (auto it = devices.begin(); it != devices.end(); ++it)
+        s.devices[it.key()] = readDevice(it.value().toObject());
+    // Before several devices: one "keyboard" with the output settings in it.
+    const QJsonObject keyboard = o.value("keyboard").toObject();
+    const QString oldName = keyboard.value("name").toString();
+    if (!oldName.isEmpty() && devices.isEmpty())
+        s.devices[oldName + " @ " + keyboard.value("location").toString()] = readDevice(keyboard);
+    const QJsonObject output = o.contains("output") ? o.value("output").toObject() : keyboard;
     s.maxWritesPerSecond =
-        std::clamp(device.value("max_writes_per_second").toDouble(s.maxWritesPerSecond), 1.0, 60.0);
-    s.previewOnKeyboard = device.value("preview_on_keyboard").toBool(s.previewOnKeyboard);
-    s.afterGame = device.value("after_game").toString();
+        std::clamp(output.value("max_writes_per_second").toDouble(s.maxWritesPerSecond), 1.0, 60.0);
+    s.previewOnDevices = output.value("preview_on_devices")
+                             .toBool(output.value("preview_on_keyboard").toBool(s.previewOnDevices));
+    s.afterGame = output.value("after_game").toString();
     const QJsonObject game = o.value("game").toObject();
     s.host = game.value("host").toString(s.host);
     s.webPort = game.value("web_port").toInt(s.webPort);
     s.tcpPort = game.value("tcp_port").toInt(s.tcpPort);
     s.packetRate = std::clamp(game.value("packet_rate").toInt(s.packetRate), 1, 120);
     s.gameFile = game.value("file").toString();
-    const QJsonObject colors = o.value("colors").toObject();
-    for (auto it = colors.begin(); it != colors.end(); ++it) {
-        Rgb color;
-        if (s.colors.contains(it.key()) && parseHex(it.value().toString(), &color))
-            s.colors[it.key()] = color;
-    }
-    const QJsonObject enabled = o.value("effects").toObject();
-    for (auto it = enabled.begin(); it != enabled.end(); ++it)
-        if (s.enabled.contains(it.key()) && it.value().isBool())
-            s.enabled[it.key()] = it.value().toBool();
-    const QJsonObject teamColored = o.value("team_colors").toObject();
-    for (auto it = teamColored.begin(); it != teamColored.end(); ++it)
-        if (s.teamColored.contains(it.key()) && it.value().isBool())
-            s.teamColored[it.key()] = it.value().toBool();
-    const QJsonObject timing = o.value("timing").toObject();
-    for (const Timing& t : timingList())
-        if (timing.value(t.key).isDouble())
-            s.timing[t.key] = std::clamp(timing.value(t.key).toDouble(), t.min, t.max);
+    readEffects(o, s.colors, s.enabled, s.teamColored, s.timing);
     return s;
 }
 
 bool Settings::save(const QString& path, QString* error) const
 {
-    QJsonObject colorsJson, enabledJson, teamColoredJson, timingJson;
-    for (auto it = teamColored.begin(); it != teamColored.end(); ++it)
-        teamColoredJson[it.key()] = it.value();
-    for (auto it = timing.begin(); it != timing.end(); ++it)
-        timingJson[it.key()] = it.value();
-    for (auto it = colors.begin(); it != colors.end(); ++it)
-        colorsJson[it.key()] = toHex(it.value());
-    for (auto it = enabled.begin(); it != enabled.end(); ++it)
-        enabledJson[it.key()] = it.value();
-    const QJsonObject o{
+    QJsonObject devicesJson;
+    for (auto it = devices.begin(); it != devices.end(); ++it) {
+        QJsonObject d{{"on", it->on},
+                      {"boost_keys", it->boostKeys},
+                      {"score_keys", it->scoreKeys},
+                      {"repeat_seconds", it->repeatSeconds}};
+        writeEffects(d, it->colors, it->enabled, it->teamColored, it->timing);
+        devicesJson[it.key()] = d;
+    }
+    QJsonObject o{
         {"effects_on", effectsOn},
         {"player", QJsonObject{{"primary_id", primaryId}, {"name", playerName}}},
-        {"keyboard", QJsonObject{{"name", deviceName},
-                                 {"location", deviceLocation},
-                                 {"boost_keys", boostKeys},
-                                 {"score_keys", scoreKeys},
-                                 {"max_writes_per_second", maxWritesPerSecond},
-                                 {"preview_on_keyboard", previewOnKeyboard},
-                                 {"after_game", afterGame}}},
+        {"devices", devicesJson},
+        {"output", QJsonObject{{"max_writes_per_second", maxWritesPerSecond},
+                               {"preview_on_devices", previewOnDevices},
+                               {"after_game", afterGame}}},
         {"game", QJsonObject{{"host", host},
                              {"web_port", webPort},
                              {"tcp_port", tcpPort},
                              {"packet_rate", packetRate},
                              {"file", gameFile}}},
-        {"colors", colorsJson},
-        {"effects", enabledJson},
-        {"team_colors", teamColoredJson},
-        {"timing", timingJson},
     };
+    writeEffects(o, colors, enabled, teamColored, timing);
     QDir().mkpath(QFileInfo(path).absolutePath());
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) ||
@@ -124,17 +174,21 @@ bool Settings::save(const QString& path, QString* error) const
     return true;
 }
 
-EngineConfig Settings::engineConfig() const
+EngineConfig Settings::engineConfig(const DeviceSettings& device) const
 {
     EngineConfig c;
     c.primaryId = primaryId;
     c.name = playerName;
     c.colors = colors;
+    overlay(c.colors, device.colors);
     c.enabled = enabled;
-    c.boostKeys = boostKeys;
-    c.scoreKeys = scoreKeys;
+    overlay(c.enabled, device.enabled);
+    c.boostKeys = device.boostKeys.isEmpty() ? QString("function") : device.boostKeys;
+    c.scoreKeys = device.scoreKeys;
     c.timing = timing;
+    overlay(c.timing, device.timing);
     c.teamColored = teamColored;
+    overlay(c.teamColored, device.teamColored);
     return c;
 }
 

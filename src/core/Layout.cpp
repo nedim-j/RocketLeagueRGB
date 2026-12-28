@@ -203,6 +203,18 @@ static QStringList digitRow()
     return {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
 }
 
+QString deviceId(const DeviceInfo& device)
+{
+    return device.name + " @ " + device.location;
+}
+
+QString defaultBoostKeys(const Layout& layout)
+{
+    if (found(layout, functionKeys()).size() >= 10)
+        return "function";
+    return layout.ledCount <= 8 ? "fade" : "row:0";
+}
+
 std::vector<KeyChoice> boostChoices(const Layout& layout)
 {
     std::vector<KeyChoice> choices;
@@ -212,13 +224,16 @@ std::vector<KeyChoice> boostChoices(const Layout& layout)
         choices.push_back({"digits", "Number row, 1 to 0"});
     for (size_t r = 0; r < layout.rows.size(); r++)
         choices.push_back({QString("row:%1").arg(r),
-                           QString("Row %1, whole row (%2 keys)").arg(r + 1).arg(layout.rows[r].size())});
+                           QString("Row %1, whole row (%2 lights)").arg(r + 1).arg(layout.rows[r].size())});
+    choices.push_back({"fade", "Whole device, fading with boost"});
     return choices;
 }
 
 std::vector<int> boostLeds(const Layout& layout, const QString& choice)
 {
     std::vector<int> leds;
+    if (choice == "fade")
+        return leds;
     if (choice == "function")
         leds = found(layout, functionKeys());
     else if (choice == "digits")

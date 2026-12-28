@@ -11,26 +11,19 @@ App::App(const QString& settingsPath, QObject* parent)
     : QObject(parent),
       m_settingsPath(settingsPath),
       m_settings(Settings::load(settingsPath, &m_settingsError)),
-      m_layout(buildLayout(referenceKeyboard())),
-      m_live([this](const Paint* p) { return liveSink(p); }, m_settings.maxWritesPerSecond),
-      m_previewPlayer([this](const Paint* p) { return previewSink(p); },
-                      m_settings.maxWritesPerSecond)
+      m_state(buildLayout(referenceKeyboard()), m_settings.engineConfig())
 {
     m_clock.start();
-    m_engine = std::make_unique<Engine>(m_layout, m_settings.engineConfig());
     connect(&m_client, &StatsClient::message, this, &App::feed);
     connect(&m_client, &StatsClient::lost, this, &App::onLost);
     connect(&m_client, &StatsClient::receivingChanged, this, [this](bool on) {
         qInfo("[RocketLeagueRGB] %s", on ? "receiving from Rocket League" : "Rocket League gone");
         emit statusChanged();
     });
-    connect(&m_live, &Player::effectStarted, this, [this](const QString& name) {
-        qInfo("[RocketLeagueRGB] effect: %s", qPrintable(name));
-        emit effectStarted(name);
-    });
     m_previewTimer.setSingleShot(true);
     m_previewTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_previewTimer, &QTimer::timeout, this, &App::runPreview);
+    updateOutputs();
 }
 
 App::~App()
@@ -47,10 +40,12 @@ void App::shutdown()
 {
     m_client.stop();
     endPreview(false);
-    m_live.shutdown();
-    if (m_device)
-        m_device->restore();
-    setDisplay(std::nullopt);
+    for (auto& out : m_outputs) {
+        out->live->shutdown();
+        if (out->device)
+            out->device->restore();
+        setDisplay(*out, std::nullopt);
+    }
 }
 
 void App::save()
@@ -60,25 +55,187 @@ void App::save()
         m_settingsError = error;
 }
 
-// --- keyboard ---------------------------------------------------------------
+// --- devices ----------------------------------------------------------------
 
-void App::setDevice(Device* device, const DeviceInfo& info)
+void App::setDevices(const std::vector<AvailableDevice>& devices)
 {
-    endPreview(false);
-    m_device = device;
-    m_layout = buildLayout(device ? info : referenceKeyboard());
-    qInfo("[RocketLeagueRGB] keyboard: %s (%d lights, %d known keys)",
-          device ? qPrintable(info.name) : "none", m_layout.ledCount, int(m_layout.keys.size()));
-    apply(m_engine->reconfigure(m_layout, m_settings.engineConfig()));
-    m_live.resync();
+    m_devices = devices;
+    updateOutputs();
+    emit devicesChanged();
     emit statusChanged();
-    emit settingsChanged();  // the keys for the boost bar may differ
+}
+
+// Keyboards and game controllers are used by default; other devices (a
+// mainboard, a mouse) only when switched on. A model listed twice by OpenRGB
+// is used once.
+DeviceSettings App::defaultsFor(const AvailableDevice& device) const
+{
+    DeviceSettings s;
+    bool listedBefore = false;
+    for (const AvailableDevice& other : m_devices) {
+        if (&other == &device || other.id() == device.id())
+            break;
+        listedBefore = listedBefore || other.info.name == device.info.name;
+    }
+    s.on = device.info.kind != DeviceKind::Other && !listedBefore;
+    s.boostKeys = defaultBoostKeys(buildLayout(device.info));
+    // Steam can set a game controller's light; paint it again now and then.
+    s.repeatSeconds = device.info.kind == DeviceKind::Gamepad ? GAMEPAD_REPEAT_SECONDS : 0;
+    return s;
+}
+
+EngineConfig App::effectSettings(const QString& id) const
+{
+    return id.isEmpty() ? m_settings.engineConfig() : m_settings.engineConfig(deviceSettings(id));
+}
+
+DeviceSettings App::deviceSettings(const QString& id) const
+{
+    for (const AvailableDevice& d : m_devices) {
+        if (d.id() != id)
+            continue;
+        const DeviceSettings defaults = defaultsFor(d);
+        if (!m_settings.devices.contains(id))
+            return defaults;
+        DeviceSettings s = m_settings.devices.value(id);
+        if (s.boostKeys.isEmpty())
+            s.boostKeys = defaults.boostKeys;
+        if (s.repeatSeconds < 0)
+            s.repeatSeconds = defaults.repeatSeconds;
+        return s;
+    }
+    return m_settings.devices.value(id);
+}
+
+void App::changeDevice(const QString& id, const std::function<void(DeviceSettings&)>& change)
+{
+    DeviceSettings s = deviceSettings(id);
+    change(s);
+    changeSettings([&](Settings& settings) { settings.devices[id] = s; });
+}
+
+QStringList App::inUse() const
+{
+    QStringList ids;
+    for (const auto& out : m_outputs)
+        if (out->device)
+            ids << out->id;
+    return ids;
+}
+
+const App::Output* App::output(const QString& id) const
+{
+    for (const auto& out : m_outputs)
+        if (out->id == id)
+            return out.get();
+    return m_outputs.front().get();
+}
+
+const Layout& App::layout(const QString& id) const
+{
+    return output(id)->layout;
+}
+
+const std::optional<Paint>& App::displayed(const QString& id) const
+{
+    return output(id)->display;
+}
+
+// Matches the outputs to the devices that are on. Outputs that stay keep
+// their state; new ones start from the match as it is.
+void App::updateOutputs()
+{
+    struct Wanted {
+        QString id;
+        Device* device;
+        DeviceInfo info;
+        DeviceSettings settings;
+    };
+    std::vector<Wanted> wanted;
+    for (const AvailableDevice& d : m_devices) {
+        const DeviceSettings s = deviceSettings(d.id());
+        if (s.on && d.device)
+            wanted.push_back({d.id(), d.device, d.info, s});
+    }
+    if (wanted.empty()) {
+        DeviceSettings standIn;
+        standIn.boostKeys = "function";
+        wanted.push_back({QString(), nullptr, referenceKeyboard(), standIn});
+    }
+
+    std::vector<std::unique_ptr<Output>> next;
+    for (const Wanted& w : wanted) {
+        auto same = std::find_if(m_outputs.begin(), m_outputs.end(), [&](const auto& out) {
+            return out && out->id == w.id && out->device == w.device;
+        });
+        if (same == m_outputs.end()) {
+            next.push_back(makeOutput(w.id, w.device, w.info, w.settings));
+            continue;
+        }
+        std::unique_ptr<Output> out = std::move(*same);
+        out->info = w.info;
+        out->layout = buildLayout(w.info);
+        out->settings = w.settings;
+        out->live->setRepeatSeconds(w.settings.repeatSeconds);
+        apply(*out, out->engine->reconfigure(out->layout, m_settings.engineConfig(w.settings)));
+        next.push_back(std::move(out));
+    }
+    for (auto& old : m_outputs)
+        if (old)
+            dropOutput(*old);
+    m_outputs = std::move(next);
+    emit displayChanged();
+}
+
+std::unique_ptr<App::Output> App::makeOutput(const QString& id, Device* device,
+                                             const DeviceInfo& info,
+                                             const DeviceSettings& settings)
+{
+    auto out = std::make_unique<Output>();
+    out->id = id;
+    out->device = device;
+    out->info = info;
+    out->layout = buildLayout(info);
+    out->settings = settings;
+    out->engine = std::make_unique<Engine>(m_state);  // what is known about the match
+    Output* raw = out.get();
+    out->live = std::make_unique<Player>([this, raw](const Paint* p) { return liveSink(*raw, p); },
+                                         m_settings.maxWritesPerSecond);
+    out->previewPlayer = std::make_unique<Player>(
+        [this, raw](const Paint* p) { return previewSink(*raw, p); },
+        m_settings.maxWritesPerSecond);
+    out->live->setRepeatSeconds(settings.repeatSeconds);
+    connect(out->live.get(), &Player::effectStarted, this, [this, raw](const QString& name) {
+        if (!m_outputs.empty() && m_outputs.front().get() == raw) {  // once, not per device
+            qInfo("[RocketLeagueRGB] effect: %s", qPrintable(name));
+            emit effectStarted(name);
+        }
+    });
+    if (device)
+        qInfo("[RocketLeagueRGB] drawing on %s (%d lights, %d known keys)", qPrintable(info.name),
+              out->layout.ledCount, int(out->layout.keys.size()));
+    out->engine->reconfigure(out->layout, m_settings.engineConfig(settings));
+    // A new player knows nothing yet: give it the picture of the match so far.
+    if (out->engine->base())
+        out->live->apply(Action::setBase(*out->engine->base()));
+    return out;
+}
+
+void App::dropOutput(Output& out)
+{
+    if (out.device)
+        qInfo("[RocketLeagueRGB] no longer drawing on %s", qPrintable(out.info.name));
+    out.previewPlayer->shutdown();
+    out.live->shutdown();
+    if (out.device)
+        out.device->restore();
 }
 
 void App::redraw()
 {
     if (m_settings.effectsOn && m_previewEffect.isEmpty())
-        m_live.resync();
+        for (auto& out : m_outputs)
+            out->live->resync();
 }
 
 void App::setEffectsOn(bool on)
@@ -88,50 +245,53 @@ void App::setEffectsOn(bool on)
     m_settings.effectsOn = on;
     save();
     if (m_previewEffect.isEmpty()) {
-        if (on) {
-            m_live.resync();
-        } else {
-            setDisplay(std::nullopt);
-            if (m_device)
-                m_device->restore();
+        for (auto& out : m_outputs) {
+            if (on) {
+                out->live->resync();
+            } else {
+                setDisplay(*out, std::nullopt);
+                if (out->device)
+                    out->device->restore();
+            }
         }
     }
     emit statusChanged();
 }
 
-// Decides what reaches the keyboard. While effects are off or a preview runs,
+// Decides what reaches a device. While effects are off or a preview runs,
 // the live picture is kept back and written again afterwards.
-bool App::liveSink(const Paint* paint)
+bool App::liveSink(Output& out, const Paint* paint)
 {
-    m_liveShown = paint ? std::optional<Paint>(*paint) : std::nullopt;
+    out.liveShown = paint ? std::optional<Paint>(*paint) : std::nullopt;
     if (!m_settings.effectsOn)
         return true;
     const bool previewing = !m_previewEffect.isEmpty();
     if (!previewing)
-        setDisplay(m_liveShown);
-    if (!m_device || (previewing && m_settings.previewOnKeyboard))
+        setDisplay(out, out.liveShown);
+    if (!out.device || (previewing && m_settings.previewOnDevices))
         return true;
-    const bool ok = paint ? m_device->show(*paint) : m_device->restore();
+    const bool ok = paint ? out.device->show(*paint) : out.device->restore();
     if (!ok)
-        qWarning("[RocketLeagueRGB] keyboard write failed, trying again later");
+        qWarning("[RocketLeagueRGB] write to %s failed, trying again later",
+                 qPrintable(out.info.name));
     return ok;
 }
 
-bool App::previewSink(const Paint* paint)
+bool App::previewSink(Output& out, const Paint* paint)
 {
     if (m_previewEffect.isEmpty() || !paint)
         return true;  // the end of a preview is handled in endPreview()
-    setDisplay(*paint);
-    if (m_device && m_settings.previewOnKeyboard)
-        return m_device->show(*paint);
+    setDisplay(out, *paint);
+    if (out.device && m_settings.previewOnDevices)
+        return out.device->show(*paint);
     return true;
 }
 
-void App::setDisplay(const std::optional<Paint>& paint)
+void App::setDisplay(Output& out, const std::optional<Paint>& paint)
 {
-    if (paint == m_display)
+    if (paint == out.display)
         return;
-    m_display = paint;
+    out.display = paint;
     emit displayChanged();
 }
 
@@ -142,20 +302,23 @@ void App::changeSettings(const std::function<void(Settings&)>& change)
     const Settings before = m_settings;
     change(m_settings);
     save();
-    m_live.setMaxWritesPerSecond(m_settings.maxWritesPerSecond);
-    m_previewPlayer.setMaxWritesPerSecond(m_settings.maxWritesPerSecond);
+    for (auto& out : m_outputs) {
+        out->live->setMaxWritesPerSecond(m_settings.maxWritesPerSecond);
+        out->previewPlayer->setMaxWritesPerSecond(m_settings.maxWritesPerSecond);
+    }
     reconfigure();
     if (before.host != m_settings.host || before.webPort != m_settings.webPort ||
         before.tcpPort != m_settings.tcpPort)
         start();
-    if (before.previewOnKeyboard && !m_settings.previewOnKeyboard && !m_previewEffect.isEmpty())
+    if (before.previewOnDevices && !m_settings.previewOnDevices && !m_previewEffect.isEmpty())
         stopPreview();
     emit settingsChanged();
 }
 
 void App::reconfigure()
 {
-    apply(m_engine->reconfigure(m_layout, m_settings.engineConfig()));
+    m_state.reconfigure(m_state.layout(), m_settings.engineConfig());
+    updateOutputs();
 }
 
 void App::choosePlayer(const SeenPlayer& player)
@@ -178,7 +341,10 @@ void App::feed(const QString& event, const QJsonObject& data)
         m_players.clear();
         emit playersChanged();
     }
-    apply(m_engine->handle(event, data, now()));
+    const double t = now();
+    m_state.handle(event, data, t);
+    for (auto& out : m_outputs)
+        apply(*out, out->engine->handle(event, data, t));
     if (found != playerFound()) {
         qInfo("[RocketLeagueRGB] %s", playerFound() ? qPrintable(QString("found you, team %1").arg(team()))
                                                     : "you are not in this match");
@@ -188,7 +354,9 @@ void App::feed(const QString& event, const QJsonObject& data)
 
 void App::onLost()
 {
-    apply(m_engine->disconnected());
+    m_state.disconnected();
+    for (auto& out : m_outputs)
+        apply(*out, out->engine->disconnected());
     if (!m_players.isEmpty()) {
         m_players.clear();
         emit playersChanged();
@@ -196,10 +364,10 @@ void App::onLost()
     emit statusChanged();
 }
 
-void App::apply(const std::vector<Action>& actions)
+void App::apply(Output& out, const std::vector<Action>& actions)
 {
     for (const Action& action : actions)
-        m_live.apply(action);
+        out.live->apply(action);
 }
 
 void App::rememberPlayers(const QJsonObject& data)
@@ -256,12 +424,16 @@ game::Result App::undo()
     endPreview(false);
     m_settings = Settings::defaults();
     QFile::remove(m_settingsPath);
-    m_live.setMaxWritesPerSecond(m_settings.maxWritesPerSecond);
-    m_previewPlayer.setMaxWritesPerSecond(m_settings.maxWritesPerSecond);
+    for (auto& out : m_outputs) {
+        out->live->setMaxWritesPerSecond(m_settings.maxWritesPerSecond);
+        out->previewPlayer->setMaxWritesPerSecond(m_settings.maxWritesPerSecond);
+    }
     reconfigure();
-    m_live.resync();
+    for (auto& out : m_outputs)
+        out->live->resync();
     result.message += " All settings are back to their defaults.";
     emit settingsChanged();
+    emit devicesChanged();
     emit statusChanged();
     return result;
 }
@@ -271,11 +443,13 @@ game::Result App::undo()
 void App::preview(const QString& effect)
 {
     endPreview(false);
-    EngineConfig config = m_settings.engineConfig();
-    config.primaryId = PREVIEW_PLAYER_ID;
-    config.name.clear();
-    config.enabled[effect] = true;
-    m_previewEngine = std::make_unique<Engine>(m_layout, config);
+    for (auto& out : m_outputs) {
+        EngineConfig config = m_settings.engineConfig(out->settings);
+        config.primaryId = PREVIEW_PLAYER_ID;
+        config.name.clear();
+        config.enabled[effect] = true;
+        out->previewEngine = std::make_unique<Engine>(out->layout, config);
+    }
     m_previewScript = previewFor(effect);
     m_previewNext = 0;
     m_previewEffect = effect;
@@ -297,8 +471,10 @@ void App::runPreview()
     while (m_previewNext < m_previewScript.events.size() &&
            m_previewScript.events[m_previewNext].at <= t + 0.001) {
         const ScriptEvent& e = m_previewScript.events[m_previewNext++];
-        for (const Action& action : m_previewEngine->handle(e.event, e.data, e.at))
-            m_previewPlayer.apply(action);
+        for (auto& out : m_outputs)
+            if (out->previewEngine)  // a device switched on during the preview has none
+                for (const Action& action : out->previewEngine->handle(e.event, e.data, e.at))
+                    out->previewPlayer->apply(action);
     }
     const double next = m_previewNext < m_previewScript.events.size()
                             ? m_previewScript.events[m_previewNext].at
@@ -315,17 +491,19 @@ void App::endPreview(bool handBack)
     m_previewTimer.stop();
     if (m_previewEffect.isEmpty())
         return;
-    m_previewEffect.clear();  // first, so the preview player's last write is ignored
-    m_previewPlayer.shutdown();
-    m_previewEngine.reset();
-    if (handBack) {
+    m_previewEffect.clear();  // first, so the preview players' last writes are ignored
+    for (auto& out : m_outputs) {
+        out->previewPlayer->shutdown();
+        out->previewEngine.reset();
+        if (!handBack)
+            continue;
         if (m_settings.effectsOn) {
-            setDisplay(m_liveShown);
-            m_live.resync();
+            setDisplay(*out, out->liveShown);
+            out->live->resync();
         } else {
-            setDisplay(std::nullopt);
-            if (m_device)
-                m_device->restore();
+            setDisplay(*out, std::nullopt);
+            if (out->device)
+                out->device->restore();
         }
     }
     emit previewChanged();

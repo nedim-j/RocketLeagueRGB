@@ -15,12 +15,14 @@ constexpr qint64 RESTORE = -1;
 const QString MY_ID = "Steam|76561190000000001|0";
 
 struct FakeDevice : Device {
-    std::vector<qint64> log;  // first LED's colour per write, or RESTORE
+    std::vector<qint64> log;  // one LED's colour per write, or RESTORE
     bool taken = false;
+    int led = 12;  // F1 on the reference keyboard
+    int count = 126;
     bool show(const Paint& p) override
     {
         taken = true;
-        log.push_back(qint64(p.expand(126)[12]));  // F1
+        log.push_back(qint64(p.expand(count)[led]));
         return true;
     }
     bool restore() override
@@ -33,13 +35,38 @@ struct FakeDevice : Device {
     int restores() const { return int(std::count(log.begin(), log.end(), RESTORE)); }
 };
 
-QJsonObject myState(int team = 1)
+QJsonObject myState(int team = 1, double boost = 0)
 {
+    QJsonObject me = with(ME, {{"PrimaryId", MY_ID}, {"TeamNum", team}, {"bHasCar", true}});
+    if (boost > 0)
+        me["Boost"] = boost;
     return {{"MatchGuid", "A"},
-            {"Players", QJsonArray{with(FOE, {{"PrimaryId", "Epic|2|0"}}),
-                                   with(ME, {{"PrimaryId", MY_ID}, {"TeamNum", team}})}},
+            {"Players", QJsonArray{with(FOE, {{"PrimaryId", "Epic|2|0"}}), me}},
             {"Game", QJsonObject{}}};
 }
+
+// A device with one light, like a game controller's light bar.
+DeviceInfo oneLight(const QString& name, DeviceKind kind, const QString& location)
+{
+    DeviceInfo info;
+    info.name = name;
+    info.location = location;
+    info.kind = kind;
+    info.ledNames = QStringList{QString("Light")};
+    ZoneInfo zone;
+    zone.name = "Light";
+    zone.count = 1;
+    info.zones.push_back(zone);
+    return info;
+}
+
+struct FakePad : FakeDevice {
+    FakePad()
+    {
+        led = 0;
+        count = 1;
+    }
+};
 
 struct Fixture {
     QTemporaryDir dir;
@@ -58,7 +85,7 @@ struct Fixture {
             change(s);
         s.save(path);
         app = std::make_unique<App>(path);
-        app->setDevice(&device, referenceKeyboard());
+        app->setDevices({{&device, referenceKeyboard()}});
     }
 };
 
@@ -120,7 +147,7 @@ private Q_SLOTS:
 
     void previewOnlyOnScreen()
     {
-        Fixture f([](Settings& s) { s.previewOnKeyboard = false; });
+        Fixture f([](Settings& s) { s.previewOnDevices = false; });
         f.app->feed("UpdateState", myState(0));
         QTRY_COMPARE(f.device.log, (std::vector<qint64>{C("blue")}));
         bool sawSave = false;
@@ -135,7 +162,9 @@ private Q_SLOTS:
 
     void boostPreviewFollowsTheChosenRow()
     {
-        Fixture f([](Settings& s) { s.boostKeys = "digits"; });
+        Fixture f([](Settings& s) {
+            s.devices[deviceId(referenceKeyboard())].boostKeys = "digits";
+        });
         std::vector<Rgb> last;
         connect(f.app.get(), &App::displayChanged, [&] {
             if (f.app->displayed())
@@ -204,10 +233,108 @@ private Q_SLOTS:
         qputenv("HOME", oldHome);
     }
 
+    void drawsOnKeyboardsAndControllersButNotOnOtherDevices()
+    {
+        Fixture f;
+        FakePad pad, board;
+        f.app->setDevices({{&f.device, referenceKeyboard()},
+                           {&pad, oneLight("Pad", DeviceKind::Gamepad, "HID: 2")},
+                           {&board, oneLight("Mainboard", DeviceKind::Other, "I2C: 1")}});
+        QCOMPARE(f.app->inUse().size(), 2);
+        f.app->feed("UpdateState", myState());
+        QTRY_COMPARE(pad.log, (std::vector<qint64>{C("orange")}));
+        QTRY_COMPARE(f.device.log, (std::vector<qint64>{C("orange")}));
+        QVERIFY(board.log.empty());
+        f.app->feed("MatchDestroyed", {});
+        QTRY_COMPARE(pad.restores(), 1);
+        QTRY_COMPARE(f.device.restores(), 1);
+    }
+
+    void aModelListedTwiceIsUsedOnce()
+    {
+        Fixture f;
+        FakeDevice twin;
+        DeviceInfo second = referenceKeyboard();
+        second.location = "HID: 9";
+        f.app->setDevices({{&f.device, referenceKeyboard()}, {&twin, second}});
+        QCOMPARE(f.app->inUse(), QStringList{deviceId(referenceKeyboard())});
+        QVERIFY(!f.app->deviceSettings(deviceId(second)).on);
+    }
+
+    void aDeviceSwitchedOnDuringAMatchShowsItAtOnce()
+    {
+        Fixture f;
+        FakePad board;
+        const DeviceInfo info = oneLight("Mainboard", DeviceKind::Other, "I2C: 1");
+        f.app->setDevices({{&f.device, referenceKeyboard()}, {&board, info}});
+        f.app->feed("UpdateState", myState());
+        QTRY_COMPARE(f.device.log.size(), size_t(1));
+        f.app->changeDevice(deviceId(info), [](DeviceSettings& s) { s.on = true; });
+        QTRY_COMPARE(board.log, (std::vector<qint64>{C("orange")}));
+        f.app->changeDevice(deviceId(info), [](DeviceSettings& s) { s.on = false; });
+        QCOMPARE(board.restores(), 1);
+        QCOMPARE(f.device.restores(), 0);  // the others go on
+    }
+
+    void effectsCanBeOffOnOneDevice()
+    {
+        Fixture f;
+        FakePad pad;
+        const DeviceInfo info = oneLight("Pad", DeviceKind::Gamepad, "HID: 2");
+        f.app->setDevices({{&f.device, referenceKeyboard()}, {&pad, info}});
+        f.app->changeDevice(deviceId(info), [](DeviceSettings& d) { d.enabled["team_base"] = false; });
+        QVERIFY(!f.app->effectSettings(deviceId(info)).enabled.value("team_base"));
+        QVERIFY(f.app->effectSettings(deviceId(referenceKeyboard())).enabled.value("team_base"));
+        f.app->feed("UpdateState", myState());
+        QTRY_COMPARE(f.device.log, (std::vector<qint64>{C("orange")}));
+        QVERIFY(std::find(pad.log.begin(), pad.log.end(), qint64(C("orange"))) == pad.log.end());
+    }
+
+    void thePictureIsSentOnceMoreAfterTakingOver()
+    {
+        Fixture f;
+        f.app->feed("UpdateState", myState());
+        QTRY_COMPARE(f.device.log, (std::vector<qint64>{C("orange")}));
+        QTest::qWait(int(Player::FOLLOW_UP_SECONDS * 1000) + 300);
+        QCOMPARE(f.device.log, (std::vector<qint64>{C("orange"), C("orange")}));
+        QTest::qWait(1500);  // keyboards: only once
+        QCOMPARE(f.device.log.size(), size_t(2));
+    }
+
+    void gameControllersArePaintedAgainNowAndThen()
+    {
+        Fixture f;
+        FakePad pad;
+        const DeviceInfo info = oneLight("Pad", DeviceKind::Gamepad, "HID: 2");
+        f.app->setDevices({{&pad, info}});
+        QCOMPARE(f.app->deviceSettings(deviceId(info)).repeatSeconds, App::GAMEPAD_REPEAT_SECONDS);
+        f.app->changeDevice(deviceId(info), [](DeviceSettings& d) { d.repeatSeconds = 0.5; });
+        f.app->feed("UpdateState", myState());
+        QTRY_VERIFY(pad.log.size() >= 4);
+        for (qint64 c : pad.log)
+            QCOMPARE(c, qint64(C("orange")));
+        f.app->feed("MatchDestroyed", {});
+        QTRY_COMPARE(pad.restores(), 1);
+        const size_t after = pad.log.size();
+        QTest::qWait(1200);  // nothing more once the match is over
+        QCOMPARE(pad.log.size(), after);
+    }
+
+    void boostFadesOnADeviceWithoutKeys()
+    {
+        Fixture f([](Settings& s) { s.enabled["boost"] = true; });
+        FakePad pad;
+        const DeviceInfo info = oneLight("Pad", DeviceKind::Gamepad, "HID: 2");
+        f.app->setDevices({{&pad, info}});
+        QCOMPARE(f.app->deviceSettings(deviceId(info)).boostKeys, QString("fade"));
+        f.app->feed("UpdateState", myState(1, 47));  // shown as half
+        QTRY_COMPARE(pad.log, (std::vector<qint64>{mix(C("boost"), C("orange"), 0.5)}));
+    }
+
     void previewWithoutKeyboard()
     {
         Fixture f;
-        f.app->setDevice(nullptr, {});
+        f.app->setDevices({});
         QCOMPARE(f.app->layout().ledCount, 126);  // drawn on a stand-in keyboard
         bool shown = false;
         connect(f.app.get(), &App::displayChanged, [&] { shown = shown || f.app->displayed(); });

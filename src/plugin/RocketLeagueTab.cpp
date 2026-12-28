@@ -2,6 +2,7 @@
 
 #include "KeyboardView.h"
 
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
@@ -14,6 +15,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -74,6 +76,7 @@ RocketLeagueTab::RocketLeagueTab(App* app, QWidget* parent) : QWidget(parent), m
     connect(app, &App::statusChanged, this, &RocketLeagueTab::refreshStatus);
     connect(app, &App::playersChanged, this, &RocketLeagueTab::refreshPlayers);
     connect(app, &App::settingsChanged, this, &RocketLeagueTab::refreshSettings);
+    connect(app, &App::devicesChanged, this, &RocketLeagueTab::refreshSettings);
     connect(app, &App::displayChanged, this, &RocketLeagueTab::refreshPicture);
     connect(app, &App::previewChanged, this, &RocketLeagueTab::refreshPreviews);
     refreshSettings();
@@ -82,7 +85,7 @@ RocketLeagueTab::RocketLeagueTab(App* app, QWidget* parent) : QWidget(parent), m
     refreshPreviews();
 }
 
-// The picture of the keyboard's own lighting is only kept up to date while seen.
+// The picture of the devices' own lighting is only kept up to date while seen.
 void RocketLeagueTab::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
@@ -168,7 +171,11 @@ QWidget* RocketLeagueTab::buildEffectsPage()
     tools->addWidget(m_advanced);
     m_resetTiming = new QPushButton("Reset flashes and lengths");
     connect(m_resetTiming, &QPushButton::clicked, this, [this] {
-        m_app->changeSettings([](Settings& s) { s.timing = Settings::defaults().timing; });
+        const QHash<QString, double> defaults = Settings::defaults().timing;
+        if (viewed().isEmpty())
+            m_app->changeSettings([&](Settings& s) { s.timing = defaults; });
+        else
+            m_app->changeDevice(viewed(), [&](DeviceSettings& d) { d.timing = defaults; });
     });
     tools->addWidget(m_resetTiming);
     tools->addStretch();
@@ -188,7 +195,7 @@ QWidget* RocketLeagueTab::buildSetupPage()
 {
     auto* content = new QWidget;
     auto* column = new QVBoxLayout(content);
-    column->addWidget(note("Your keyboard reacts to your matches. It reads the game's official "
+    column->addWidget(note("Your RGB devices react to your matches. It reads the game's official "
                            "Stats API and changes nothing in the game."));
     column->addWidget(buildStatus());
     column->addWidget(buildSetup());
@@ -208,8 +215,28 @@ QWidget* RocketLeagueTab::buildOptionsPage()
 void RocketLeagueTab::showAdvanced(bool show)
 {
     for (QWidget* row : m_timingRows)
-        row->setVisible(show);
+        row->setVisible(show && fits(row->property("effect").toString()));
     m_resetTiming->setVisible(show);
+}
+
+// Whether an effect makes sense on the chosen device: the score needs keys.
+bool RocketLeagueTab::fits(const QString& effect) const
+{
+    return effect != "score" || !m_app->layout(viewed()).keys.isEmpty();
+}
+
+// A change to the chosen device's effect settings, or to the shared ones
+// while no device is in use.
+template <class T>
+void RocketLeagueTab::changeEffect(QHash<QString, T> Settings::*shared,
+                                   QHash<QString, T> DeviceSettings::*own, const QString& key,
+                                   T value)
+{
+    const QString id = viewed();
+    if (id.isEmpty())
+        m_app->changeSettings([&](Settings& s) { (s.*shared)[key] = value; });
+    else
+        m_app->changeDevice(id, [&](DeviceSettings& d) { (d.*own)[key] = value; });
 }
 
 QWidget* RocketLeagueTab::buildStatus()
@@ -221,15 +248,15 @@ QWidget* RocketLeagueTab::buildStatus()
     form->addRow("Game:", m_gameStatus);
     form->addRow("You:", m_playerStatus);
 
-    m_keyboards = new QComboBox;
-    m_keyboards->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    connect(m_keyboards, qOverload<int>(&QComboBox::activated), this,
-            &RocketLeagueTab::keyboardChosen);
-    auto* keyboard = new QVBoxLayout;
-    keyboard->addWidget(m_keyboards, 0, Qt::AlignLeft);
-    m_keyboardNote = note();
-    keyboard->addWidget(m_keyboardNote);
-    form->addRow("Keyboard:", keyboard);
+    auto* devices = new QVBoxLayout;
+    devices->addWidget(note("The effects show on the devices that are ticked."));
+    m_deviceList = new QWidget;
+    new QVBoxLayout(m_deviceList);
+    m_deviceList->layout()->setContentsMargins(0, 0, 0, 0);
+    devices->addWidget(m_deviceList);
+    m_deviceNote = note();
+    devices->addWidget(m_deviceNote);
+    form->addRow("Devices:", devices);
     return box;
 }
 
@@ -287,11 +314,12 @@ QWidget* RocketLeagueTab::buildPicture()
     column->setSpacing(2);
     m_showing = note();
     column->addWidget(m_showing);
-    m_view = new KeyboardView;
-    connect(m_view, &KeyboardView::rowPicked, this, [this](int row) {
-        m_app->changeSettings([row](Settings& s) { s.boostKeys = QString("row:%1").arg(row); });
-    });
-    column->addWidget(m_view);
+    m_pictureRow = new QHBoxLayout;
+    m_pictureRow->setContentsMargins(0, 0, 0, 0);
+    m_pictureRow->setSpacing(16);
+    column->addLayout(m_pictureRow);
+    m_choose = new QButtonGroup(this);
+    m_choose->setExclusive(true);
     return box;
 }
 
@@ -308,7 +336,7 @@ QWidget* RocketLeagueTab::buildEffects()
         check->setToolTip(effect.description);
         const QString key = effect.key;
         connect(check, &QCheckBox::toggled, this, [this, key](bool on) {
-            m_app->changeSettings([&](Settings& s) { s.enabled[key] = on; });
+            changeEffect(&Settings::enabled, &DeviceSettings::enabled, key, on);
         });
         m_enabled[key] = check;
         grid->addWidget(check, row, 0, Qt::AlignVCenter);
@@ -316,7 +344,9 @@ QWidget* RocketLeagueTab::buildEffects()
         description->setContentsMargins(check->style()->pixelMetric(QStyle::PM_IndicatorWidth) + 6,
                                         0, 0, 8);
 
-        auto* colors = new QHBoxLayout;
+        auto* extras = new QWidget;
+        auto* colors = new QHBoxLayout(extras);
+        colors->setContentsMargins(0, 0, 0, 0);
         for (const ColorSlot& slot : effect.colors) {
             auto* button = new QToolButton;
             button->setText(slot.label);
@@ -330,16 +360,17 @@ QWidget* RocketLeagueTab::buildEffects()
         }
         if (key == "boost") {
             m_boostKeys = new QComboBox;
-            m_boostKeys->setToolTip("Which keys show the boost bar.");
+            m_boostKeys->setToolTip("Where the chosen device shows your boost.");
             connect(m_boostKeys, qOverload<int>(&QComboBox::activated), this, [this](int i) {
                 const QString id = m_boostKeys->itemData(i).toString();
-                m_app->changeSettings([&](Settings& s) { s.boostKeys = id; });
+                m_app->changeDevice(viewed(), [&](DeviceSettings& d) { d.boostKeys = id; });
             });
             colors->addWidget(m_boostKeys);
             m_pickRow = new QPushButton("Pick a row…");
-            m_pickRow->setToolTip("Click a key in the picture above to put the bar on its row.");
+            m_pickRow->setToolTip("Click a light in the picture above to put the bar on its row.");
             connect(m_pickRow, &QPushButton::clicked, this, [this] {
-                m_view->setPicking(!m_view->picking());
+                if (KeyboardView* v = view())
+                    v->setPicking(!v->picking());
                 refreshPicture();
             });
             colors->addWidget(m_pickRow);
@@ -349,25 +380,28 @@ QWidget* RocketLeagueTab::buildEffects()
             team->setToolTip("Flash in the colour of the car that was demolished, instead of "
                              "the colour on the left.");
             connect(team, &QCheckBox::toggled, this, [this, key](bool on) {
-                m_app->changeSettings([&](Settings& s) { s.teamColored[key] = on; });
+                changeEffect(&Settings::teamColored, &DeviceSettings::teamColored, key, on);
             });
             m_teamColored[key] = team;
             colors->addWidget(team);
         }
         if (key == "score") {
             m_scoreKeys = new QComboBox;
-            m_scoreKeys->setToolTip("Which keys show the score.");
-            m_scoreKeys->addItem("Blue on number row, orange on number pad", "split");
-            m_scoreKeys->addItem("Both on the number row", "digits");
-            m_scoreKeys->addItem("Both on the number pad", "numpad");
+            m_scoreKeys->setToolTip("Which keys of the chosen keyboard show the score.\n"
+                                    "Row and pad: blue on the number row, orange on the number "
+                                    "pad.\nWith both on one row, a key with both colours mixes "
+                                    "them.");
+            m_scoreKeys->addItem("Row and pad", "split");
+            m_scoreKeys->addItem("Number row", "digits");
+            m_scoreKeys->addItem("Number pad", "numpad");
             connect(m_scoreKeys, qOverload<int>(&QComboBox::activated), this, [this](int i) {
                 const QString id = m_scoreKeys->itemData(i).toString();
-                m_app->changeSettings([&](Settings& s) { s.scoreKeys = id; });
+                m_app->changeDevice(viewed(), [&](DeviceSettings& d) { d.scoreKeys = id; });
             });
             colors->addWidget(m_scoreKeys);
         }
         colors->addStretch();
-        grid->addLayout(colors, row, 1, Qt::AlignVCenter);
+        grid->addWidget(extras, row, 1, Qt::AlignVCenter);
 
         auto* preview = new QPushButton("Preview");
         preview->setToolTip("Shows the effect on a made-up match.");
@@ -381,8 +415,10 @@ QWidget* RocketLeagueTab::buildEffects()
         grid->addWidget(preview, row, 2, Qt::AlignVCenter);
         row++;
         grid->addWidget(description, row++, 0, 1, 2);
+        m_effectWidgets[key] = {check, extras, preview, description};
         if (QWidget* timing = buildTiming(key)) {
-            grid->addWidget(timing, row, 0, 1, 3);
+            grid->addWidget(timing, row, 0, 1, -1);
+            timing->setProperty("effect", key);
             m_timingRows << timing;
             row++;
         }
@@ -416,7 +452,7 @@ QWidget* RocketLeagueTab::buildTiming(const QString& effect)
         spin->setKeyboardTracking(false);
         const QString key = t.key;
         connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, key](double v) {
-            m_app->changeSettings([&](Settings& s) { s.timing[key] = v; });
+            changeEffect(&Settings::timing, &DeviceSettings::timing, key, v);
         });
         m_timings[key] = spin;
         auto* pair = new QHBoxLayout;
@@ -433,30 +469,30 @@ QWidget* RocketLeagueTab::buildOptions()
 {
     auto* box = new QGroupBox("Options");
     auto* form = new QFormLayout(box);
-    m_previewOnKeyboard = new QCheckBox("Show previews on the keyboard too");
-    connect(m_previewOnKeyboard, &QCheckBox::toggled, this, [this](bool on) {
-        m_app->changeSettings([on](Settings& s) { s.previewOnKeyboard = on; });
+    m_previewOnDevices = new QCheckBox("Show previews on the devices too");
+    connect(m_previewOnDevices, &QCheckBox::toggled, this, [this](bool on) {
+        m_app->changeSettings([on](Settings& s) { s.previewOnDevices = on; });
     });
-    form->addRow(m_previewOnKeyboard);
+    form->addRow(m_previewOnDevices);
     m_maxWrites = new QSpinBox;
     m_maxWrites->setRange(1, 30);
     m_maxWrites->setMaximumWidth(180);
     m_maxWrites->setSuffix(" per second");
     m_maxWrites->setToolTip("A hard limit. It is not known whether many colour changes wear "
-                            "out a keyboard's memory.");
+                            "out a device's memory.");
     connect(m_maxWrites, qOverload<int>(&QSpinBox::valueChanged), this, [this](int n) {
         m_app->changeSettings([n](Settings& s) { s.maxWritesPerSecond = n; });
     });
-    form->addRow("Keyboard updates, at most:", m_maxWrites);
+    form->addRow("Updates per device, at most:", m_maxWrites);
     m_afterGame = new QComboBox;
     m_afterGame->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    m_afterGame->setToolTip("What the keyboard shows when you leave a match or close the game.");
+    m_afterGame->setToolTip("What your devices show when you leave a match or close the game.");
     connect(m_afterGame, qOverload<int>(&QComboBox::activated), this, [this](int i) {
         const QString choice = m_afterGame->itemData(i).toString();
         m_app->changeSettings([&](Settings& s) { s.afterGame = choice; });
     });
     form->addRow("After a match:", m_afterGame);
-    form->addRow(note("Your keyboard gets its own lighting back on its own. To change that "
+    form->addRow(note("Your devices get their own lighting back on their own. To change that "
                       "lighting, save it as a profile in OpenRGB and choose it here."));
     form->addRow(note("Start with your computer: switch on \"Start at Login\" in OpenRGB's "
                       "settings. The effects start as you left them."));
@@ -465,26 +501,20 @@ QWidget* RocketLeagueTab::buildOptions()
 
 // --- keeping it up to date ----------------------------------------------------------
 
-void RocketLeagueTab::setKeyboards(const QStringList& names, int current)
-{
-    const QSignalBlocker block(m_keyboards);
-    m_keyboards->clear();
-    m_keyboards->addItems(names);
-    m_keyboards->setCurrentIndex(current);
-    m_keyboards->setEnabled(!names.isEmpty());
-    if (names.isEmpty())
-        m_keyboards->addItem("No keyboard found");
-    refreshSettings();
-}
-
-void RocketLeagueTab::setProfiles(const QStringList& profiles, const QString& automatic)
+void RocketLeagueTab::setProfiles(const QStringList& profiles, const QString& start)
 {
     const QSignalBlocker block(m_afterGame);
     m_afterGame->clear();
-    m_afterGame->addItem(automatic.isEmpty()
-                             ? "Automatic: what OpenRGB showed before"
-                             : QString("Automatic: the profile \u201c%1\u201d").arg(automatic),
+    m_afterGame->addItem(profiles.isEmpty() ? "Automatic: what OpenRGB showed before"
+                         : profiles.contains(start)
+                             ? QString("Automatic: the profile \u201c%1\u201d").arg(start)
+                             : QString("Automatic: the first profile with the device"),
                          AUTO_PROFILE);
+    m_afterGame->setItemData(0,
+                             "For each device: the profile OpenRGB loads at start, if it has the "
+                             "device; else the first profile with the device; else what OpenRGB "
+                             "showed before the match.",
+                             Qt::ToolTipRole);
     for (const QString& p : profiles)
         m_afterGame->addItem(QString("The profile \u201c%1\u201d").arg(p), p);
     m_afterGame->addItem("What OpenRGB showed before", NO_PROFILE);
@@ -492,16 +522,154 @@ void RocketLeagueTab::setProfiles(const QStringList& profiles, const QString& au
     m_afterGame->setCurrentIndex(i >= 0 ? i : 0);
 }
 
-void RocketLeagueTab::setOwnColors(std::function<std::vector<Rgb>()> source)
+void RocketLeagueTab::setOwnColors(std::function<std::vector<Rgb>(const QString&)> source)
 {
     m_ownColors = std::move(source);
     refreshPicture();
 }
 
-void RocketLeagueTab::setKeyboardProblem(const QString& problem)
+void RocketLeagueTab::setDeviceProblem(const QString& problem)
 {
-    m_keyboardProblem = problem;
+    if (problem == m_deviceProblem)
+        return;
+    m_deviceProblem = problem;
     refreshSettings();
+}
+
+QString RocketLeagueTab::viewed() const
+{
+    const QStringList inUse = m_app->inUse();
+    if (inUse.contains(m_viewId))
+        return m_viewId;
+    return inUse.isEmpty() ? QString() : inUse.front();
+}
+
+namespace {
+
+QString kindName(DeviceKind kind)
+{
+    switch (kind) {
+    case DeviceKind::Keyboard:
+        return "keyboard";
+    case DeviceKind::Gamepad:
+        return "game controller";
+    case DeviceKind::Other:
+        break;
+    }
+    return "other device";
+}
+
+}  // namespace
+
+// The list of devices to tick, and the choice of device for the picture.
+void RocketLeagueTab::refreshDevices()
+{
+    const std::vector<AvailableDevice>& devices = m_app->devices();
+    QStringList ids;
+    for (const AvailableDevice& d : devices)
+        ids << d.id();
+    auto label = [&](const AvailableDevice& d) {
+        int same = 0;
+        for (const AvailableDevice& other : devices)
+            same += other.info.name == d.info.name;
+        QString text = d.info.name;
+        if (same > 1)
+            text += " \u2013 " + d.info.location;
+        return text;
+    };
+    if (ids != m_deviceIds) {  // rebuilt only when the devices change
+        m_deviceIds = ids;
+        m_deviceChecks.clear();
+        QLayout* list = m_deviceList->layout();
+        while (QLayoutItem* item = list->takeAt(0)) {
+            if (item->widget())
+                item->widget()->deleteLater();
+            delete item;
+        }
+        for (const AvailableDevice& d : devices) {
+            const QString id = d.id();
+            auto* check = new QCheckBox(QString("%1 (%2)").arg(label(d), kindName(d.info.kind)));
+            connect(check, &QCheckBox::toggled, this, [this, id](bool on) {
+                m_app->changeDevice(id, [on](DeviceSettings& s) { s.on = on; });
+            });
+            m_deviceChecks[id] = check;
+            list->addWidget(check);
+        }
+        if (devices.empty())
+            list->addWidget(note("OpenRGB has found no device that can be set light by light."));
+    }
+    for (auto it = m_deviceChecks.begin(); it != m_deviceChecks.end(); ++it) {
+        const QSignalBlocker block(it.value());
+        it.value()->setChecked(m_app->deviceSettings(it.key()).on);
+    }
+    refreshPictures();
+}
+
+KeyboardView* RocketLeagueTab::view() const
+{
+    return m_views.value(viewed());
+}
+
+// A picture of each device in use, side by side. With several, a button above
+// each picture chooses the device the settings below are for.
+void RocketLeagueTab::refreshPictures()
+{
+    const std::vector<AvailableDevice>& devices = m_app->devices();
+    QStringList ids = m_app->inUse();
+    if (ids.isEmpty())
+        ids << QString();  // the stand-in keyboard
+    if (ids != m_pictureIds) {
+        m_pictureIds = ids;
+        for (QWidget* box : m_pictureBoxes) {
+            m_pictureRow->removeWidget(box);
+            box->deleteLater();
+        }
+        m_pictureBoxes.clear();
+        m_views.clear();
+        m_radios.clear();
+        for (const QString& id : ids) {
+            auto* box = new QWidget;
+            auto* column = new QVBoxLayout(box);
+            column->setContentsMargins(0, 0, 0, 0);
+            column->setSpacing(2);
+            QString name = "Keyboard";
+            for (const AvailableDevice& d : devices)
+                if (d.id() == id)
+                    name = d.info.name;
+            auto* radio = new QRadioButton(name);
+            radio->setToolTip("Choose this device to change its settings below.");
+            radio->setVisible(ids.size() > 1);
+            m_choose->addButton(radio);
+            connect(radio, &QRadioButton::toggled, this, [this, id](bool on) {
+                if (!on)
+                    return;
+                m_viewId = id;
+                for (KeyboardView* v : std::as_const(m_views))
+                    v->setPicking(false);
+                refreshSettings();
+            });
+            column->addWidget(radio);
+            auto* picture = new KeyboardView;
+            picture->setKeyboard(m_app->layout(id));
+            connect(picture, &KeyboardView::rowPicked, this, [this, id](int row) {
+                m_app->changeDevice(id, [row](DeviceSettings& d) {
+                    d.boostKeys = QString("row:%1").arg(row);
+                });
+            });
+            column->addWidget(picture);
+            column->addStretch();
+            // Wide devices get more room than a single light.
+            const int stretch = std::max(1, int(std::lround(m_app->layout(id).width)));
+            m_pictureRow->addWidget(box, stretch, Qt::AlignTop);
+            m_pictureBoxes << box;
+            m_views[id] = picture;
+            m_radios[id] = radio;
+        }
+    }
+    if (QRadioButton* radio = m_radios.value(viewed())) {
+        const QSignalBlocker block(radio);
+        radio->setChecked(true);
+    }
 }
 
 void RocketLeagueTab::refreshStatus()
@@ -560,27 +728,35 @@ void RocketLeagueTab::refreshPlayers()
 void RocketLeagueTab::refreshSettings()
 {
     const Settings& s = m_app->settings();
-    const Layout& layout = m_app->layout();
+    const QString id = viewed();
+    const Layout& layout = m_app->layout(id);
+    const DeviceSettings device = m_app->deviceSettings(id);
+    const EngineConfig effects = m_app->effectSettings(id);
+    refreshDevices();
+    for (auto it = m_effectWidgets.begin(); it != m_effectWidgets.end(); ++it)
+        for (QWidget* w : it.value())
+            w->setVisible(fits(it.key()));
+    showAdvanced(m_advanced->isChecked());
     for (auto it = m_enabled.begin(); it != m_enabled.end(); ++it) {
         const QSignalBlocker block(it.value());
-        it.value()->setChecked(s.enabled.value(it.key(), true));
+        it.value()->setChecked(effects.enabled.value(it.key(), true));
     }
     for (auto it = m_colorButtons.begin(); it != m_colorButtons.end(); ++it)
-        setButtonColor(it.value(), s.colors.value(it.key()));
+        setButtonColor(it.value(), effects.colors.value(it.key()));
     for (auto it = m_teamColored.begin(); it != m_teamColored.end(); ++it) {
         const QSignalBlocker block(it.value());
-        const bool team = s.teamColored.value(it.key(), true);
+        const bool team = effects.teamColored.value(it.key(), true);
         it.value()->setChecked(team);
         if (QToolButton* button = m_colorButtons.value(it.key()))
             button->setEnabled(!team);
     }
     for (auto it = m_timings.begin(); it != m_timings.end(); ++it) {
         const QSignalBlocker block(it.value());
-        it.value()->setValue(s.timing.value(it.key(), defaultTiming(it.key())));
+        it.value()->setValue(effects.timing.value(it.key(), defaultTiming(it.key())));
     }
     {
         const QSignalBlocker block(m_scoreKeys);
-        const int i = m_scoreKeys->findData(s.scoreKeys);
+        const int i = m_scoreKeys->findData(device.scoreKeys);
         m_scoreKeys->setCurrentIndex(i >= 0 ? i : 0);
     }
     {
@@ -588,12 +764,15 @@ void RocketLeagueTab::refreshSettings()
         m_boostKeys->clear();
         for (const KeyChoice& choice : boostChoices(layout))
             m_boostKeys->addItem(choice.label, choice.id);
-        const int i = m_boostKeys->findData(s.boostKeys);
+        const int i = m_boostKeys->findData(id.isEmpty() ? QString("function") : device.boostKeys);
         m_boostKeys->setCurrentIndex(i >= 0 ? i : 0);
+        // A device with one or a few lights has one choice: no need to show it.
+        m_boostKeys->setVisible(m_boostKeys->count() > 1);
+        m_pickRow->setVisible(layout.rows.size() > 1);
     }
     {
-        const QSignalBlocker block(m_previewOnKeyboard);
-        m_previewOnKeyboard->setChecked(s.previewOnKeyboard);
+        const QSignalBlocker block(m_previewOnDevices);
+        m_previewOnDevices->setChecked(s.previewOnDevices);
     }
     {
         const QSignalBlocker block(m_maxWrites);
@@ -601,55 +780,68 @@ void RocketLeagueTab::refreshSettings()
     }
 
     QStringList notes;
-    if (!m_app->device())
-        notes << "No keyboard found in OpenRGB. Previews show on a stand-in keyboard.";
-    else if (layout.keys.isEmpty())
-        notes << "This keyboard doesn't tell OpenRGB which light is which key. The boost bar "
-                 "can use a whole row; the score can't be shown.";
-    if (!m_keyboardProblem.isEmpty())
-        notes << m_keyboardProblem;
+    if (!m_app->hasDevice())
+        notes << "No device is in use. Previews show on a stand-in keyboard.";
+    if (!m_deviceProblem.isEmpty())
+        notes << m_deviceProblem;
     if (!m_app->settingsError().isEmpty())
         notes << m_app->settingsError();
-    m_keyboardNote->setText(notes.join(' '));
-    m_keyboardNote->setVisible(!notes.isEmpty());
+    m_deviceNote->setText(notes.join(' '));
+    m_deviceNote->setVisible(!notes.isEmpty());
 
-    m_view->setKeyboard(layout);
+    for (auto it = m_views.begin(); it != m_views.end(); ++it)
+        it.value()->setKeyboard(m_app->layout(it.key()));
     refreshPicture();
     refreshStatus();
 }
 
 void RocketLeagueTab::refreshPicture()
 {
-    const Layout& layout = m_app->layout();
-    const std::optional<Paint>& shown = m_app->displayed();
-    const QString previewing = m_app->previewing();
-    if (shown) {
-        m_view->setColors(shown->expand(layout.ledCount));
-    } else if (m_ownColors && m_app->device()) {
-        m_view->setColors(m_ownColors());
-    } else {
-        m_view->setColors(std::vector<Rgb>(layout.ledCount, 0x202020));
+    for (auto it = m_views.begin(); it != m_views.end(); ++it) {
+        const QString& id = it.key();
+        KeyboardView* v = it.value();
+        const Layout& layout = m_app->layout(id);
+        const std::optional<Paint>& shown = m_app->displayed(id);
+        if (shown)
+            v->setColors(shown->expand(layout.ledCount));
+        else if (m_ownColors && !id.isEmpty())
+            v->setColors(m_ownColors(id));
+        else
+            v->setColors(std::vector<Rgb>(layout.ledCount, 0x202020));
+        const QString boostKeys =
+            id.isEmpty() ? QString("function") : m_app->deviceSettings(id).boostKeys;
+        v->setOutlined(m_app->effectSettings(id).enabled.value("boost", true)
+                           ? boostLeds(layout, boostKeys)
+                           : std::vector<int>());
     }
-    m_view->setOutlined(m_app->settings().enabled.value("boost", true)
-                            ? boostLeds(layout, m_app->settings().boostKeys)
-                            : std::vector<int>());
+    const QString id = viewed();
+    KeyboardView* chosen = view();
+    const bool shown = m_app->displayed(id).has_value();
+    const bool bar = !boostLeds(m_app->layout(id), id.isEmpty() ? QString("function")
+                                                                : m_app->deviceSettings(id).boostKeys)
+                          .empty();
+    const QString previewing = m_app->previewing();
     QString text;
-    if (m_view->picking())
-        text = "Click a key: the boost bar moves to its row.";
+    if (chosen && chosen->picking())
+        text = "Click a light: the boost bar moves to its row.";
     else if (!previewing.isEmpty()) {
         for (const EffectInfo& e : effectList())
             if (e.key == previewing)
                 text = "Preview: " + e.name +
-                       (m_app->settings().previewOnKeyboard ? "" : " (only shown here)");
+                       (m_app->settings().previewOnDevices ? "" : " (only shown here)");
     } else if (!m_app->effectsOn())
-        text = "Effects are off. The keyboard shows your own lighting.";
+        text = "Effects are off. Your devices show your own lighting.";
+    else if (shown && bar)
+        text = "Showing the match. The dashed lights are the boost bar.";
     else if (shown)
-        text = "Showing the match. The dashed keys are the boost bar.";
+        text = "Showing the match.";
     else
         text = "Your own lighting. The effects start with a match.";
+    if (m_pictureIds.size() > 1)
+        text += " Choose a device to change its settings below.";
     m_showing->setText(text);
     if (m_pickRow)
-        m_pickRow->setText(m_view->picking() ? "Cancel" : "Pick a row…");
+        m_pickRow->setText(chosen && chosen->picking() ? "Cancel" : "Pick a row…");
 }
 
 void RocketLeagueTab::refreshPreviews()
@@ -669,14 +861,14 @@ void RocketLeagueTab::showResult(const game::Result& result)
 
 void RocketLeagueTab::chooseColor(const QString& key, const QString& label)
 {
-    const Rgb current = m_app->settings().colors.value(key);
+    const Rgb current = m_app->effectSettings(viewed()).colors.value(key);
     const QColor chosen = QColorDialog::getColor(
         QColor((current >> 16) & 0xFF, (current >> 8) & 0xFF, current & 0xFF), this,
         "Colour: " + label);
     if (!chosen.isValid())
         return;
     const Rgb color = (Rgb(chosen.red()) << 16) | (Rgb(chosen.green()) << 8) | Rgb(chosen.blue());
-    m_app->changeSettings([&](Settings& s) { s.colors[key] = color; });
+    changeEffect(&Settings::colors, &DeviceSettings::colors, key, color);
 }
 
 void RocketLeagueTab::setButtonColor(QToolButton* button, Rgb color)

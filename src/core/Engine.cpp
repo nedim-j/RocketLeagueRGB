@@ -286,11 +286,19 @@ std::optional<Paint> Engine::drawBase() const
     if (!(on("team_base") || showBoost || showScore))
         return std::nullopt;
     const bool dark = m_demolished || !on("team_base");
-    const Rgb background = dark ? OFF : *team;
-    if (!(showBoost || showScore))
+    Rgb background = dark ? OFF : *team;
+    const bool fade = showBoost && m_config.boostKeys == "fade";
+    if (fade) {
+        // In tenths, to keep writes few: some devices pause other things to
+        // take a colour (a game controller its rumble).
+        const double boost = m_demolished ? 0 : std::round(m_boost / 10) / 10;
+        background = mix(color("boost"), background, std::clamp(boost, 0.0, 1.0));
+    }
+    const bool bar = showBoost && !fade;
+    if (!(bar || showScore))
         return Paint::of(background);
     std::vector<Rgb> frame(m_layout.ledCount, background);
-    if (showBoost)
+    if (bar)
         drawBoost(frame, m_boostLeds, m_demolished ? 0 : m_boost, color("boost"));
     if (showScore) {
         const Rgb colors[2] = {color("blue"), color("orange")};

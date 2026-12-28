@@ -17,8 +17,21 @@ longer part of this project.
   all in the tab.
 - Every effect with an on/off switch, colour pickers and a preview. A picture
   of the device shows the match or the preview live.
-- Works with any device OpenRGB can set light by light; made for keyboards so
-  far. On keyboards, the boost bar can move to another row.
+- Draws on several devices at once: keyboards and game controllers by
+  default, other devices once ticked. Works with any device OpenRGB can set
+  light by light. On keyboards, the boost bar can move to another row; on
+  devices without keys, the boost fades the whole device.
+- With several devices, each has its own effect settings: which effects,
+  their colours and flash lengths. The Effects tab shows the devices side by
+  side; choose one to change its settings. Settings a device can't use (the
+  score without keys) are hidden.
+- Switching effects off and on quickly could leave a device on its own
+  lighting: OpenRGB dropped a request made while it was still sending. Fixed.
+- A device is sent its first picture of a match once more a second later, as
+  some devices miss it. Game controllers get their picture again every few
+  seconds, as other programs can change their light.
+- After a match, a device with only a per-LED mode (a game controller's light
+  bar) gets back the colour Linux gave it.
 - The score can show on one row: a key both teams share shows a mix of the two
   colours.
 - Demolitions can have their own colours instead of the team colours.

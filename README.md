@@ -33,7 +33,7 @@ the live score.
 | Your team scores off the bar | The waves continue in green |
 | You save or assist | Two short flashes |
 | Demolition | Flashes in the colour of whoever was demolished, or a colour you choose. If it's you: dark until you respawn |
-| Boost | A bar; on keyboards F1 to F12, or another row |
+| Boost | On keyboards, a bar on F1 to F12 or another row. On other devices, the whole device fades to the boost colour |
 | Score | On keyboards: blue's goals on the number row, orange's on the number pad. Or both on one row: a shared key shows a mix of both colours |
 | Overtime | Pink flashes |
 | Last 10 seconds | One pulse per second, red for the last three |
@@ -51,13 +51,25 @@ Every effect has an on/off switch, colour pickers and a Preview button. Under
 
 ## Devices
 
-The plugin draws through OpenRGB, on any device OpenRGB can set light by light.
-It finds the keys for the boost bar and the score by their names in OpenRGB,
-and adapts the picture in the tab to your device's layout.
+The plugin draws through OpenRGB, on any device OpenRGB can set light by light,
+and on several at once: a keyboard and a game controller's light bar, for
+example. Keyboards and game controllers are used by default; other devices
+once you tick them under Setup → Devices.
 
-Right now it draws on one device at a time and is made for keyboards. Several
-devices at once, such as a keyboard and a controller's light bar, are planned
-(see the [roadmap](docs/roadmap.md)).
+OpenRGB looks for devices when it starts. A device plugged in later (a game
+controller, for example) doesn't show up in OpenRGB or in the plugin until
+you press "Rescan Devices" in OpenRGB. The plugin picks it up as soon as the
+rescan is done.
+
+Effects adapt to each device. On keyboards, the boost bar and the score use
+keys, found by their names in OpenRGB. On devices without keys, the boost
+fades the whole device from your team colour to the boost colour.
+
+With more than one device, the Effects tab shows them side by side. Choose
+one above its picture, and the settings below are for that device alone:
+its effects, colours and flash lengths. Show flashes only on the keyboard,
+for example, and only the team colour on the controller. Settings that need
+keys, like the score, are hidden for devices without them.
 
 Which devices have been tried, and what's known about each:
 [docs/devices](docs/devices/README.md). If your device doesn't work, please
@@ -117,20 +129,25 @@ OpenRGB's tray menu, and it's kept across restarts.
 
 The tab has three parts:
 
-- **Effects:** a picture of the device, showing your match, a preview or your
-  own lighting. Below it, every effect with its switch, colours and Preview
+- **Effects:** a picture of a device, showing your match, a preview or your
+  own lighting. With several devices, choose which one above the picture. Below it, every effect with its switch, colours and Preview
   button. The picture stays in view while the list scrolls. To move the boost
   bar, choose a row next to "Boost bar", or press "Pick a row…" and click a key
   in the picture.
-- **Setup:** the status (game, player, device), Set up, choosing yourself,
-  and Undo.
+- **Setup:** the status (game, player), the devices to use, Set up, choosing
+  yourself, and Undo.
 - **Options:** previews on the device, the device update limit, and the
   lighting after a match.
 
 ### Your lighting after a match
 
-When you leave a match or close the game, the device gets its own lighting
+When you leave a match or close the game, each device gets its own lighting
 back. You don't have to do anything.
+
+If you close the game during a match (Alt+F4, for example), the match
+lighting can stay for a few seconds. This is normal: the game keeps its
+connection open until it has fully shut down, and the plugin gives the
+lighting back the moment that connection closes.
 
 The plugin uses an OpenRGB profile for this, if you have one with your
 device. "Automatic" means:
@@ -138,12 +155,13 @@ device. "Automatic" means:
 1. the profile OpenRGB loads when it starts, if that profile has your
    device;
 2. otherwise your first profile with your device;
-3. otherwise the mode and colours OpenRGB had before the match.
+3. otherwise, for a device with only a per-LED mode (like a game
+   controller's light bar), the colour Linux gave it;
+4. otherwise the mode and colours OpenRGB had before the match.
 
 To change the lighting after a match, set up your device in OpenRGB's
 Devices tab and save it as a profile. You can also pick a profile under
-Options → "After a match". Only the device the plugin used is changed, not
-your other devices.
+Options → "After a match". Only the devices the plugin used are changed.
 
 A separate "Rocket League" profile isn't needed. OpenRGB profiles are fixed
 lighting; the plugin takes over the device by itself during a match.

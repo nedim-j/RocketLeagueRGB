@@ -9,7 +9,7 @@ const char* const PREVIEW_PLAYER_ID = "Preview|1|0";
 const std::vector<EffectInfo>& effectList()
 {
     static const std::vector<EffectInfo> effects = {
-        {"team_base", "Team colour", "Your team's colour on the whole keyboard during a match.",
+        {"team_base", "Team colour", "Your team's colour on the whole device during a match.",
          {{"blue", "Blue team"}, {"orange", "Orange team"}}},
         {"goal", "Goals",
          "Flashes in the colour of the team that scored. When you score, it flashes in your own "

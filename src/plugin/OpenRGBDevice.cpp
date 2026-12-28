@@ -6,6 +6,8 @@
 #include "SettingsManager.h"
 
 #include <QDebug>
+#include <QDir>
+#include <QFile>
 
 namespace {
 
@@ -21,9 +23,59 @@ rl::Rgb fromOpenRGB(RGBColor c)
     return rl::Rgb(((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF));
 }
 
+// Linux shows the lights of some HID devices (a game controller's light bar)
+// as LEDs in /sys, with the colour it set. Returns 0xRRGGBB, or -1.
+long kernelColor(const std::string& location)
+{
+#ifdef Q_OS_LINUX
+    const QString loc = QString::fromStdString(location);
+    if (!loc.startsWith("HID: /dev/hidraw"))
+        return -1;
+    const QString node = loc.mid(QString("HID: /dev/").size());
+    const QDir leds("/sys/class/hidraw/" + node + "/device/leds");
+    int channel[3] = {-1, -1, -1};
+    const char* names[3] = {":red", ":green", ":blue"};
+    for (const QString& led : leds.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        for (int i = 0; i < 3; i++) {
+            if (!led.endsWith(names[i]))
+                continue;
+            QFile value(leds.filePath(led + "/brightness"));
+            QFile max(leds.filePath(led + "/max_brightness"));
+            if (!value.open(QIODevice::ReadOnly) || !max.open(QIODevice::ReadOnly))
+                continue;
+            const int v = value.readAll().trimmed().toInt();
+            const int m = max.readAll().trimmed().toInt();
+            if (m > 0)
+                channel[i] = std::clamp(v * 255 / m, 0, 255);
+        }
+    }
+    if (channel[0] < 0 || channel[1] < 0 || channel[2] < 0)
+        return -1;
+    return (long(channel[0]) << 16) | (long(channel[1]) << 8) | long(channel[2]);
+#else
+    Q_UNUSED(location);
+    return -1;
+#endif
+}
+
 }  // namespace
 
 OpenRGBDevice::OpenRGBDevice(RGBController* controller) : m_controller(controller) {}
+
+OpenRGBDevice::~OpenRGBDevice()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_controller && m_addedResetFlag)
+        m_controller->flags &= ~unsigned(CONTROLLER_FLAG_RESET_BEFORE_UPDATE);
+}
+
+// The controller is gone or replaced: touch nothing of it any more.
+void OpenRGBDevice::forgetController()
+{
+    m_controller = nullptr;
+    m_taken = false;
+    m_addedResetFlag = false;
+}
 
 RGBController* OpenRGBDevice::controller() const
 {
@@ -40,8 +92,8 @@ QString OpenRGBDevice::problem() const
 void OpenRGBDevice::attach(RGBController* controller)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    forgetController();
     m_controller = controller;
-    m_taken = false;
     m_problem.clear();
 }
 
@@ -66,15 +118,13 @@ void OpenRGBDevice::detachIfGone(ResourceManagerInterface* resources)
     for (RGBController* c : resources->GetRGBControllers())
         if (c == m_controller)
             return;
-    m_controller = nullptr;
-    m_taken = false;
+    forgetController();
 }
 
 void OpenRGBDevice::detach()
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_controller = nullptr;
-    m_taken = false;
+    forgetController();
 }
 
 // A mode that takes a colour per LED: the current one, "Direct", or any.
@@ -102,17 +152,20 @@ bool OpenRGBDevice::show(const rl::Paint& paint)
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_controller) {
         if (m_problem.isEmpty())
-            qWarning("[RocketLeagueRGB] keyboard not available");
-        m_problem = "The keyboard is not available right now.";
+            qWarning("[RocketLeagueRGB] device not available");
+        m_problem = "The device is not available right now.";
         return false;
     }
     if (m_taken && m_resend) {
-        qInfo("[RocketLeagueRGB] sending the keyboard's mode again");
+        qInfo("[RocketLeagueRGB] sending the mode of %s again", m_controller->name.c_str());
+        m_controller->SetMode(m_mode);
+    } else if (m_taken && std::chrono::steady_clock::now() - m_takenAt < MODE_AGAIN_FOR) {
         m_controller->SetMode(m_mode);
     } else if (m_taken && m_controller->active_mode != m_mode) {
         // Something else (a profile, the Devices tab) changed the mode: that is
-        // the user's lighting now, for later. Take the keyboard back.
-        qInfo("[RocketLeagueRGB] keyboard mode changed elsewhere, switching back");
+        // the user's lighting now, for later. Take the device back.
+        qInfo("[RocketLeagueRGB] mode of %s changed elsewhere, switching back",
+              m_controller->name.c_str());
         m_savedMode = m_controller->active_mode;
         m_controller->SetMode(m_mode);
     }
@@ -121,19 +174,25 @@ bool OpenRGBDevice::show(const rl::Paint& paint)
         if (mode < 0) {
             if (m_problem.isEmpty())
                 qWarning("[RocketLeagueRGB] %s has no per-key mode", m_controller->name.c_str());
-            m_problem = "This keyboard can't be set key by key.";
+            m_problem = "This device can't be set light by light.";
             return false;
+        }
+        if (!(m_controller->flags & CONTROLLER_FLAG_RESET_BEFORE_UPDATE)) {
+            m_controller->flags |= CONTROLLER_FLAG_RESET_BEFORE_UPDATE;
+            m_addedResetFlag = true;
         }
         m_savedMode = m_controller->active_mode;
         m_savedColors = m_controller->colors;
+        m_kernelColor = kernelColor(m_controller->location);
         qInfo("[RocketLeagueRGB] taking over %s (%s): mode %d -> %d \"%s\"",
               m_controller->name.c_str(), m_controller->location.c_str(), m_savedMode, mode,
               m_controller->modes[mode].name.c_str());
-        // Always: OpenRGB doesn't read the mode from the keyboard, so its idea
+        // Always: OpenRGB doesn't read the mode from the device, so its idea
         // of the mode can be wrong until a mode was sent once.
         m_controller->SetMode(mode);
         m_mode = mode;
         m_taken = true;
+        m_takenAt = std::chrono::steady_clock::now();
     }
     const std::vector<rl::Rgb> colors = paint.expand(int(m_controller->colors.size()));
     for (size_t i = 0; i < colors.size(); i++)
@@ -144,7 +203,7 @@ bool OpenRGBDevice::show(const rl::Paint& paint)
     return true;
 }
 
-// Like OpenRGB's own "Load Profile", for this keyboard only.
+// Like OpenRGB's own "Load Profile", for this device only.
 bool OpenRGBDevice::loadProfile()
 {
     ProfileManager* profiles = m_resources ? m_resources->GetProfileManager() : nullptr;
@@ -196,6 +255,10 @@ bool OpenRGBDevice::restore()
         m_taken = false;
         return true;
     }
+    if (restoreKernelColor()) {
+        m_taken = false;
+        return true;
+    }
     qInfo("[RocketLeagueRGB] giving %s back its own lighting (mode %d)",
           m_controller->name.c_str(), m_savedMode);
     if (m_savedColors.size() == m_controller->colors.size())
@@ -207,6 +270,27 @@ bool OpenRGBDevice::restore()
             m_controller->UpdateLEDs();
     }
     m_taken = false;
+    return true;
+}
+
+// For devices that only have a per-LED mode, OpenRGB doesn't know their own
+// colour; Linux may (see kernelColor).
+bool OpenRGBDevice::restoreKernelColor()
+{
+    if (m_kernelColor < 0)
+        return false;
+    for (const mode& m : m_controller->modes)
+        if (!(m.flags & MODE_FLAG_HAS_PER_LED_COLOR))
+            return false;  // it has lighting of its own to go back to
+    const int mode = perLedMode();
+    if (mode < 0)
+        return false;
+    qInfo("[RocketLeagueRGB] giving %s back the colour Linux gave it (%06lX)",
+          m_controller->name.c_str(), m_kernelColor);
+    for (RGBColor& c : m_controller->colors)
+        c = toOpenRGB(rl::Rgb(m_kernelColor));
+    m_controller->SetMode(mode);
+    m_controller->UpdateLEDs();
     return true;
 }
 
@@ -227,6 +311,19 @@ rl::DeviceInfo OpenRGBDevice::describe(RGBController* c)
     if (!c)
         return info;
     info.name = QString::fromStdString(c->name);
+    info.location = QString::fromStdString(c->location);
+    switch (c->type) {
+    case DEVICE_TYPE_KEYBOARD:
+    case DEVICE_TYPE_KEYPAD:
+    case DEVICE_TYPE_LAPTOP:
+        info.kind = rl::DeviceKind::Keyboard;
+        break;
+    case DEVICE_TYPE_GAMEPAD:
+        info.kind = rl::DeviceKind::Gamepad;
+        break;
+    default:
+        info.kind = rl::DeviceKind::Other;
+    }
     for (const led& l : c->leds)
         info.ledNames << QString::fromStdString(l.name);
     for (const zone& z : c->zones) {
@@ -256,14 +353,17 @@ QString OpenRGBDevice::location(RGBController* c)
     return QString::fromStdString(c->location);
 }
 
-std::vector<RGBController*> OpenRGBDevice::keyboards(ResourceManagerInterface* resources)
+std::vector<RGBController*> OpenRGBDevice::usable(ResourceManagerInterface* resources)
 {
     std::vector<RGBController*> found;
     if (!resources)
         return found;
     for (RGBController* c : resources->GetRGBControllers()) {
-        if (c->type != DEVICE_TYPE_KEYBOARD && c->type != DEVICE_TYPE_KEYPAD &&
-            c->type != DEVICE_TYPE_LAPTOP)
+        bool perLed = false;
+        for (const mode& m : c->modes)
+            perLed = perLed || ((m.flags & MODE_FLAG_HAS_PER_LED_COLOR) &&
+                                m.color_mode == MODE_COLORS_PER_LED);
+        if (!perLed || c->colors.empty())
             continue;
         bool twice = false;
         for (RGBController* other : found)

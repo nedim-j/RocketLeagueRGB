@@ -50,12 +50,15 @@ void KeyboardView::setPicking(bool picking)
 QSize KeyboardView::sizeHint() const
 {
     const double rows = m_layout.height > 0 ? m_layout.height : 6;
-    return QSize(560, int(std::clamp(rows * 26 + 2 * MARGIN, 80.0, 200.0)));
+    const double columns = m_layout.width > 0 ? m_layout.width : 22;
+    return QSize(int(std::clamp(columns * 26 + 2 * MARGIN, 80.0, 560.0)),
+                 int(std::clamp(rows * 26 + 2 * MARGIN, 80.0, 200.0)));
 }
 
+// A single light can be small; a keyboard needs room for its keys.
 QSize KeyboardView::minimumSizeHint() const
 {
-    return QSize(280, sizeHint().height());
+    return QSize(std::min(280, sizeHint().width()), sizeHint().height());
 }
 
 double KeyboardView::unit() const

@@ -5,9 +5,9 @@
 RocketLeagueRGB is an OpenRGB plugin (C++17, Qt 5) that turns Rocket League
 match events (from the game's official local Stats API) into effects on RGB
 devices. Linux first: Fedora with KDE Wayland, Rocket League through
-Steam/Proton, OpenRGB 1.0rc2. It draws on one keyboard today; several devices
-at once (e.g. a game controller's light bar) is the next big step. Tested
-devices and their quirks: `docs/devices/`.
+Steam/Proton, OpenRGB 1.0rc2. It draws on several devices at once (e.g. a
+keyboard and a game controller's light bar): `App` keeps one engine and
+player per device in use. Tested devices and their quirks: `docs/devices/`.
 
 There used to be a Python version (0.1.0). It is no longer part of this
 repository and is not to be kept in step.
@@ -36,6 +36,14 @@ repository and is not to be kept in step.
 - Don't take a device before device detection has finished
   (`GetDetectionPercent() < 100`). Finding a device can reset another (some
   devices are listed twice), so everything is sent again on detection end.
+- OpenRGB's device thread clears its UpdateMode/UpdateLEDs request flags
+  after sending, so a request made while it sends is lost (effects off and on
+  quickly left the profile's mode on). The plugin sets the public
+  `CONTROLLER_FLAG_RESET_BEFORE_UPDATE` on devices it draws on (cleared first,
+  then sent) and takes it off when it unloads.
+- Some devices miss the mode sent when they are taken over (the keyboard did,
+  after a profile's hardware mode had been on for minutes): the mode goes
+  again with every picture for 3 s, and the first picture once more after 1 s.
 - OpenRGB doesn't read a device's mode from the hardware. Without a loaded
   profile, its `active_mode` is a guess: always send the mode when taking over.
   To give the device back, the plugin loads the device's part of an OpenRGB

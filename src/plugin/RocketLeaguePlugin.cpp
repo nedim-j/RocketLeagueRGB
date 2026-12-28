@@ -51,7 +51,7 @@ OpenRGBPluginInfo RocketLeaguePlugin::GetPluginInfo()
 {
     OpenRGBPluginInfo info;
     info.Name = "Rocket League";
-    info.Description = "Your keyboard reacts to Rocket League: goals, saves, demolitions, "
+    info.Description = "Your RGB devices react to Rocket League: goals, saves, demolitions, "
                        "crossbar hits, boost and the score.";
     info.Version = RLRGB_VERSION;
     info.Commit = "";
@@ -76,13 +76,9 @@ void RocketLeaguePlugin::Load(ResourceManagerInterface* resources)
     const QString settings = QString::fromStdString((dir / "plugins" / "settings").generic_u8string()) +
                              "/RocketLeagueRGB.json";
     m_app = std::make_unique<rl::App>(settings);
-    m_device = std::make_unique<OpenRGBDevice>();
     connect(m_app.get(), &rl::App::statusChanged, this, &RocketLeaguePlugin::syncMenu);
     connect(m_app.get(), &rl::App::settingsChanged, this, &RocketLeaguePlugin::refreshProfile);
-    connect(m_app.get(), &rl::App::displayChanged, this, [this] {
-        if (m_tab && m_device)
-            m_tab->setKeyboardProblem(m_device->problem());
-    });
+    connect(m_app.get(), &rl::App::displayChanged, this, &RocketLeaguePlugin::refreshProblems);
     // OpenRGB unloads plugins when its window closes; this covers other ways out.
     connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
         if (m_app)
@@ -100,8 +96,10 @@ QWidget* RocketLeaguePlugin::GetWidget()
 {
     if (!m_tab) {
         m_tab = new RocketLeagueTab(m_app.get());
-        m_tab->setOwnColors([this] { return m_device ? m_device->colors() : std::vector<rl::Rgb>(); });
-        connect(m_tab, &RocketLeagueTab::keyboardChosen, this, &RocketLeaguePlugin::chooseKeyboard);
+        m_tab->setOwnColors([this](const QString& id) {
+            OpenRGBDevice* device = deviceById(id);
+            return device ? device->colors() : std::vector<rl::Rgb>();
+        });
         refreshDevices();
     }
     return m_tab;
@@ -138,7 +136,10 @@ void RocketLeaguePlugin::Unload()
         m_toggle->disconnect();
     delete m_tab;  // now, while this library is still loaded
     m_app.reset();
-    m_device.reset();
+    {
+        std::lock_guard<std::mutex> lock(m_devicesMutex);
+        m_devices.clear();
+    }
     m_resources = nullptr;
 }
 
@@ -146,23 +147,27 @@ void RocketLeaguePlugin::Unload()
 void RocketLeaguePlugin::onDetectionStart(void* self)
 {
     auto* plugin = static_cast<RocketLeaguePlugin*>(self);
-    if (plugin->m_device)
-        plugin->m_device->detach();
+    std::lock_guard<std::mutex> lock(plugin->m_devicesMutex);
+    for (auto& device : plugin->m_devices)
+        device->detach();
 }
 
 // Called by OpenRGB, from any thread, after its device list changed.
 void RocketLeaguePlugin::onDeviceListChanged(void* self)
 {
     auto* plugin = static_cast<RocketLeaguePlugin*>(self);
-    if (plugin->m_device)
-        plugin->m_device->detachIfGone(plugin->m_resources);
+    {
+        std::lock_guard<std::mutex> lock(plugin->m_devicesMutex);
+        for (auto& device : plugin->m_devices)
+            device->detachIfGone(plugin->m_resources);
+    }
     QMetaObject::invokeMethod(plugin, [plugin] { plugin->refreshDevices(); },
                               Qt::QueuedConnection);
 }
 
 // Called by OpenRGB, from its detection thread, once all devices are found.
-// Finding a device can reset others (one keyboard can be found twice), so the
-// keyboard gets everything again.
+// Finding a device can reset others (some are found twice), so the devices
+// get everything again.
 void RocketLeaguePlugin::onDetectionEnd(void* self)
 {
     auto* plugin = static_cast<RocketLeaguePlugin*>(self);
@@ -172,7 +177,11 @@ void RocketLeaguePlugin::onDetectionEnd(void* self)
             if (!plugin->m_app)
                 return;
             plugin->refreshDevices();
-            plugin->m_device->resend();
+            {
+                std::lock_guard<std::mutex> lock(plugin->m_devicesMutex);
+                for (auto& device : plugin->m_devices)
+                    device->resend();
+            }
             plugin->m_app->redraw();
         },
         Qt::QueuedConnection);
@@ -185,87 +194,97 @@ void RocketLeaguePlugin::refreshDevices()
     // Wait until OpenRGB has found every device (onDetectionEnd).
     if (m_resources->GetDetectionPercent() < 100)
         return;
-    m_keyboards = OpenRGBDevice::keyboards(m_resources);
-    const rl::Settings& s = m_app->settings();
-    RGBController* chosen = nullptr;
-    for (RGBController* c : m_keyboards)  // the one picked before
-        if (!chosen && OpenRGBDevice::name(c) == s.deviceName &&
-            OpenRGBDevice::location(c) == s.deviceLocation)
-            chosen = c;
-    for (RGBController* c : m_keyboards)  // the same model, somewhere else
-        if (!chosen && OpenRGBDevice::name(c) == s.deviceName)
-            chosen = c;
-    if (!chosen && !m_keyboards.empty())
-        chosen = m_keyboards.front();
-
-    if (chosen != m_device->controller() || (chosen && m_app->device() != m_device.get()) ||
-        (!chosen && m_app->device()))
-        useKeyboard(chosen);
-
-    if (m_tab) {
-        QStringList names;
-        int current = -1;
-        for (size_t i = 0; i < m_keyboards.size(); i++) {
-            RGBController* c = m_keyboards[i];
-            QString name = OpenRGBDevice::name(c);
-            int same = 0;
-            for (RGBController* other : m_keyboards)
-                same += other->name == c->name;
-            if (same > 1)
-                name += " – " + OpenRGBDevice::location(c);
-            names << name;
-            if (c == chosen)
-                current = int(i);
+    const std::vector<RGBController*> found = OpenRGBDevice::usable(m_resources);
+    std::vector<rl::AvailableDevice> available;
+    {
+        std::lock_guard<std::mutex> lock(m_devicesMutex);
+        for (RGBController* c : found) {
+            auto same = std::find_if(m_devices.begin(), m_devices.end(),
+                                     [c](const auto& d) { return d->controller() == c; });
+            OpenRGBDevice* device = same != m_devices.end() ? same->get() : nullptr;
+            if (!device) {
+                m_devices.push_back(std::make_unique<OpenRGBDevice>(c));
+                device = m_devices.back().get();
+            }
+            available.push_back({device, OpenRGBDevice::describe(c)});
         }
-        m_tab->setKeyboards(names, current);
+    }
+    // The app lets go of devices that are gone (and gives them their own
+    // lighting back) before their wrappers are deleted.
+    m_app->setDevices(available);
+    {
+        std::lock_guard<std::mutex> lock(m_devicesMutex);
+        m_devices.erase(std::remove_if(m_devices.begin(), m_devices.end(),
+                                       [&](const auto& d) {
+                                           return std::find(found.begin(), found.end(),
+                                                            d->controller()) == found.end();
+                                       }),
+                        m_devices.end());
     }
     refreshProfile();
+    refreshProblems();
 }
 
-// Which OpenRGB profile gives the keyboard its lighting back after a match.
+OpenRGBDevice* RocketLeaguePlugin::deviceById(const QString& id) const
+{
+    std::lock_guard<std::mutex> lock(m_devicesMutex);
+    for (const auto& d : m_devices) {
+        RGBController* c = d->controller();
+        if (c && rl::deviceId(OpenRGBDevice::describe(c)) == id)
+            return d.get();
+    }
+    return nullptr;
+}
+
+// Which OpenRGB profile gives each device its lighting back after a match.
 void RocketLeaguePlugin::refreshProfile()
 {
-    if (!m_resources || !m_app || !m_device)
+    if (!m_resources || !m_app)
         return;
-    RGBController* keyboard = m_device->controller();
-    const QStringList profiles = OpenRGBDevice::profilesWith(m_resources, keyboard);
-    QString automatic = OpenRGBDevice::startProfile(m_resources);
-    if (!profiles.contains(automatic))
-        automatic = profiles.isEmpty() ? QString() : profiles.front();
+    const QString start = OpenRGBDevice::startProfile(m_resources);
     const QString choice = m_app->settings().afterGame;
-    QString profile = automatic;
-    if (choice == rl::NO_PROFILE)
-        profile.clear();
-    else if (profiles.contains(choice))
-        profile = choice;
-    if (profile != m_profile || !m_profileKnown)
-        qInfo("[RocketLeagueRGB] after a match: %s",
-              profile.isEmpty() ? "what OpenRGB showed before"
-                                : qPrintable("the profile \"" + profile + "\""));
-    m_profile = profile;
-    m_profileKnown = true;
-    m_device->setProfile(m_resources, profile.toStdString());
+    QStringList all;
+    std::lock_guard<std::mutex> lock(m_devicesMutex);
+    for (auto& device : m_devices) {
+        RGBController* c = device->controller();
+        if (!c)
+            continue;
+        const QStringList profiles = OpenRGBDevice::profilesWith(m_resources, c);
+        for (const QString& p : profiles)
+            if (!all.contains(p))
+                all << p;
+        QString profile = profiles.contains(start) ? start
+                          : profiles.isEmpty()     ? QString()
+                                                   : profiles.front();
+        if (choice == rl::NO_PROFILE)
+            profile.clear();
+        else if (profiles.contains(choice))
+            profile = choice;
+        const QString id = rl::deviceId(OpenRGBDevice::describe(c));
+        if (!m_profiles.contains(id) || m_profiles.value(id) != profile)
+            qInfo("[RocketLeagueRGB] after a match, %s gets %s", c->name.c_str(),
+                  profile.isEmpty() ? "what OpenRGB showed before"
+                                    : qPrintable("the profile \"" + profile + "\""));
+        m_profiles[id] = profile;
+        device->setProfile(m_resources, profile.toStdString());
+    }
     if (m_tab)
-        m_tab->setProfiles(profiles, automatic);
+        m_tab->setProfiles(all, start);
 }
 
-void RocketLeaguePlugin::useKeyboard(RGBController* controller)
+void RocketLeaguePlugin::refreshProblems()
 {
-    m_device->restore();  // the previous keyboard gets its own lighting back
-    m_device->attach(controller);
-    m_app->setDevice(controller ? m_device.get() : nullptr, OpenRGBDevice::describe(controller));
-}
-
-void RocketLeaguePlugin::chooseKeyboard(int index)
-{
-    if (index < 0 || index >= int(m_keyboards.size()))
+    if (!m_tab || !m_app)
         return;
-    RGBController* c = m_keyboards[index];
-    m_app->changeSettings([c](rl::Settings& s) {
-        s.deviceName = OpenRGBDevice::name(c);
-        s.deviceLocation = OpenRGBDevice::location(c);
-    });
-    refreshDevices();
+    QStringList problems;
+    std::lock_guard<std::mutex> lock(m_devicesMutex);
+    for (auto& device : m_devices) {
+        const QString problem = device->problem();
+        RGBController* c = device->controller();
+        if (!problem.isEmpty() && c && m_app->inUse().contains(rl::deviceId(OpenRGBDevice::describe(c))))
+            problems << QString::fromStdString(c->name) + ": " + problem;
+    }
+    m_tab->setDeviceProblem(problems.join(' '));
 }
 
 void RocketLeaguePlugin::syncMenu()

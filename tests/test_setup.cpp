@@ -47,6 +47,19 @@ QString makeSteam(const QString& home, bool prefix = true)
 
 }  // namespace
 
+namespace {
+
+DeviceSettings device(bool on, const QString& boostKeys, const QString& scoreKeys)
+{
+    DeviceSettings d;
+    d.on = on;
+    d.boostKeys = boostKeys;
+    d.scoreKeys = scoreKeys;
+    return d;
+}
+
+}  // namespace
+
 class TestSetup : public QObject {
     Q_OBJECT
 private Q_SLOTS:
@@ -110,9 +123,15 @@ private Q_SLOTS:
         s.colors["blue"] = 0x00FF00;
         s.enabled["boost"] = false;
         s.primaryId = "Steam|1|0";
-        s.boostKeys = "row:3";
+        DeviceSettings pad = device(false, "fade", "split");
+        pad.enabled["goal"] = false;
+        pad.colors["blue"] = 0x123456;
+        pad.teamColored["demo"] = false;
+        pad.timing["goal_flashes"] = 2;
+        pad.repeatSeconds = 2.5;
+        s.devices["Pad @ HID: 2"] = pad;
+        s.devices["Board @ HID: 1"] = device(true, "row:3", "digits");
         s.effectsOn = false;
-        s.scoreKeys = "digits";
         s.afterGame = "Evening";
         s.teamColored["demo"] = false;
         s.timing["goal_flashes"] = 7;
@@ -122,9 +141,10 @@ private Q_SLOTS:
         QCOMPARE(back.colors.value("orange"), Rgb(0xFF5000));
         QVERIFY(!back.enabled.value("boost"));
         QCOMPARE(back.primaryId, QString("Steam|1|0"));
-        QCOMPARE(back.boostKeys, QString("row:3"));
         QVERIFY(!back.effectsOn);
-        QCOMPARE(back.scoreKeys, QString("digits"));
+        QCOMPARE(back.devices.size(), 2);
+        QVERIFY((back.devices.value("Board @ HID: 1") == device(true, "row:3", "digits")));
+        QVERIFY((back.devices.value("Pad @ HID: 2") == pad));
         QCOMPARE(back.afterGame, QString("Evening"));
         QVERIFY(!back.teamColored.value("demo"));
         QVERIFY(back.teamColored.value("demolished"));
@@ -132,16 +152,50 @@ private Q_SLOTS:
         QCOMPARE(back.timing.value("goal_seconds"), 0.35);
     }
 
+    void aDevicesOwnSettingsComeFirst()
+    {
+        Settings s = Settings::defaults();
+        DeviceSettings pad;
+        pad.enabled["goal"] = false;
+        pad.colors["blue"] = 0x123456;
+        pad.timing["goal_flashes"] = 2;
+        const EngineConfig c = s.engineConfig(pad);
+        QVERIFY(!c.enabled.value("goal"));
+        QCOMPARE(c.colors.value("blue"), Rgb(0x123456));
+        QCOMPARE(c.timing.value("goal_flashes"), 2.0);
+        QVERIFY(s.engineConfig().enabled.value("goal"));  // the shared ones stay
+        s.enabled["save"] = false;  // what the device doesn't set comes from them
+        s.colors["orange"] = 0x654321;
+        QVERIFY(!s.engineConfig(pad).enabled.value("save"));
+        QCOMPARE(s.engineConfig(pad).colors.value("orange"), Rgb(0x654321));
+    }
+
     void timingsOutOfRangeAreClamped()
     {
         QTemporaryDir dir;
         const QString path = dir.path() + "/s.json";
         write(path, "{\"timing\": {\"goal_flashes\": 500, \"go_seconds\": \"x\"},"
-                    " \"keyboard\": {\"score_keys\": \"nowhere\"}}");
+                    " \"devices\": {\"K @ L\": {\"score_keys\": \"nowhere\"}}}");
         const Settings s = Settings::load(path);
         QCOMPARE(s.timing.value("goal_flashes"), 10.0);
         QCOMPARE(s.timing.value("go_seconds"), 0.8);
-        QCOMPARE(s.scoreKeys, QString("split"));
+        QCOMPARE(s.devices.value("K @ L").scoreKeys, QString("split"));
+        QVERIFY(s.devices.value("K @ L").on);
+    }
+
+    void takesOverTheSingleKeyboardOfOlderSettings()
+    {
+        QTemporaryDir dir;
+        const QString path = dir.path() + "/s.json";
+        write(path, "{\"keyboard\": {\"name\": \"K\", \"location\": \"HID: 4\","
+                    " \"boost_keys\": \"digits\", \"score_keys\": \"numpad\","
+                    " \"max_writes_per_second\": 5, \"preview_on_keyboard\": false,"
+                    " \"after_game\": \"P\"}}");
+        const Settings s = Settings::load(path);
+        QVERIFY((s.devices.value("K @ HID: 4") == device(true, "digits", "numpad")));
+        QCOMPARE(s.maxWritesPerSecond, 5.0);
+        QVERIFY(!s.previewOnDevices);
+        QCOMPARE(s.afterGame, QString("P"));
     }
 
     void badSettingsAreExplainedAndIgnored()

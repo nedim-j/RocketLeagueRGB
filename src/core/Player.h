@@ -1,6 +1,4 @@
-// Plays lighting actions one at a time, with as few keyboard writes as possible.
-//
-// A port of src/rocketleague_rgb/player.py, on Qt timers instead of asyncio.
+// Plays lighting actions one at a time, with as few device writes as possible.
 #pragma once
 
 #include "Engine.h"
@@ -18,16 +16,22 @@ class Player : public QObject {
     Q_OBJECT
 public:
     // Shows a picture; nullptr means "back to the user's own lighting".
-    // Returns false if the keyboard could not be reached.
+    // Returns false if the device could not be reached.
     using Sink = std::function<bool(const Paint*)>;
 
     static constexpr double RETRY_SECONDS = 5.0;
+    // After taking a device over, the picture is sent once more this much
+    // later: some devices miss the first one.
+    static constexpr double FOLLOW_UP_SECONDS = 1.0;
 
     explicit Player(Sink sink, double maxWritesPerSecond = 10, QObject* parent = nullptr);
 
     void apply(const Action& action);
     void setMaxWritesPerSecond(double rate);
-    // Forget what the keyboard shows and write the current picture again.
+    // While a picture is shown, send it again this often (0: never), for
+    // devices that other programs change.
+    void setRepeatSeconds(double seconds);
+    // Forget what the device shows and write the current picture again.
     void resync();
     // Back to the user's own lighting right now, if anything else is shown.
     void shutdown();
@@ -45,6 +49,7 @@ private:
     void wake();
     void tick();
     void attemptWrite();
+    void refresh();
     void doWrite();
     void afterWrite(bool ok);
     double now() const { return m_clock.nsecsElapsed() / 1e9; }
@@ -53,6 +58,8 @@ private:
     Sink m_sink;
     double m_minInterval;
     QTimer m_timer;
+    QTimer m_followUp;
+    QTimer m_repeat;
     QElapsedTimer m_clock;
     Phase m_phase = Idle;
     bool m_pendingWake = false;

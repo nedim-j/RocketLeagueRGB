@@ -14,6 +14,9 @@
 #include <QMenu>
 #include <QPluginLoader>
 #include <QPushButton>
+#include <QRadioButton>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -96,6 +99,40 @@ public:
 
 private:
     matrix_map_type m_map{};
+};
+
+// A device with a few lights and only a per-LED mode, like a game
+// controller's light bar or a mainboard.
+class FakeLights : public RGBController {
+public:
+    std::atomic<int> ledWrites{0};
+
+    FakeLights(const std::string& n, device_type t, const std::string& where, int count)
+    {
+        name = n;
+        type = t;
+        location = where;
+        mode direct;
+        direct.name = "Direct";
+        direct.flags = MODE_FLAG_HAS_PER_LED_COLOR;
+        direct.color_mode = MODE_COLORS_PER_LED;
+        modes.push_back(direct);
+        zone z;
+        z.name = "Lights";
+        z.type = ZONE_TYPE_SINGLE;
+        z.leds_min = z.leds_max = z.leds_count = unsigned(count);
+        zones.push_back(z);
+        for (int i = 0; i < count; i++)
+            leds.push_back({"Light " + std::to_string(i), unsigned(i)});
+        SetupColors();
+    }
+    void SetupZones() override {}
+    void ResizeZone(int, int) override {}
+    void DeviceUpdateLEDs() override { ledWrites++; }
+    void UpdateZoneLEDs(int) override { DeviceUpdateLEDs(); }
+    void UpdateSingleLED(int) override { DeviceUpdateLEDs(); }
+    void DeviceUpdateMode() override {}
+    void DeviceSaveMode() override {}
 };
 
 class FakeResources : public ResourceManagerInterface {
@@ -292,7 +329,9 @@ int main(int argc, char** argv)
     resources.config = config.path().toStdString();
     auto* keyboard = new FakeCherry;
     auto* twin = new FakeCherry;  // OpenRGB 1.0rc2 lists this keyboard twice
-    resources.controllers = {keyboard, twin};
+    auto* pad = new FakeLights("Sony DualShock 4", DEVICE_TYPE_GAMEPAD, "HID: /dev/hidraw98", 1);
+    auto* board = new FakeLights("Mainboard", DEVICE_TYPE_MOTHERBOARD, "I2C: 1", 4);
+    resources.controllers = {keyboard, twin, pad, board};
 
     QPluginLoader loader(argv[1]);
     QObject* instance = loader.instance();
@@ -339,6 +378,18 @@ int main(int argc, char** argv)
     check(keyboard->colors[19] == rgb(0x0040FF) && keyboard->colors[117] == rgb(0xFF5000),
           "score 3 : 6 on the number row and the numpad");
     check(twin->ledWrites == 0 && twin->active_mode == 1, "the twin entry is left alone");
+    check(pad->ledWrites > 0 && pad->colors[0] != 0, "the game controller lights up too");
+    check(board->ledWrites == 0, "other devices are left alone until switched on");
+    check((keyboard->flags & CONTROLLER_FLAG_RESET_BEFORE_UPDATE) &&
+              (pad->flags & CONTROLLER_FLAG_RESET_BEFORE_UPDATE) &&
+              !(board->flags & CONTROLLER_FLAG_RESET_BEFORE_UPDATE),
+          "OpenRGB keeps requests made while it sends, on the devices drawn on");
+    {
+        int controllers = 0;
+        for (QCheckBox* box : tab->findChildren<QCheckBox*>())
+            controllers += box->text().endsWith("(game controller)") && box->isChecked();
+        check(controllers == 1, "the controller is ticked in the device list");
+    }
     {
         // Finding the twin can reset the keyboard: all is sent again after detection.
         const int modes = keyboard->modeWrites, leds = keyboard->ledWrites;
@@ -374,12 +425,43 @@ int main(int argc, char** argv)
     wait(100);
     snapshot(tab, pictures + "/5-advanced.png");
 
+    // Settings for the controller alone: choose it above its picture.
+    for (QRadioButton* radio : tab->findChildren<QRadioButton*>())
+        if (radio->text() == "Sony DualShock 4")
+            radio->setChecked(true);
+    wait(100);
+    {
+        bool scoreHidden = false, goalsOff = false;
+        for (QCheckBox* box : tab->findChildren<QCheckBox*>()) {
+            if (box->text() == "Score")
+                scoreHidden = !box->isVisibleTo(tab);
+            if (box->text() == "Goals") {
+                box->setChecked(false);
+                goalsOff = true;
+            }
+        }
+        check(scoreHidden, "no score settings for the controller");
+        QFile saved(config.path() + "/plugins/settings/RocketLeagueRGB.json");
+        saved.open(QIODevice::ReadOnly);
+        const QJsonObject devices =
+            QJsonDocument::fromJson(saved.readAll()).object().value("devices").toObject();
+        bool padOff = false, keyboardOff = false;
+        for (auto it = devices.begin(); it != devices.end(); ++it) {
+            const bool off = it.value().toObject().value("effects").toObject().value("goal") ==
+                             QJsonValue(false);
+            (it.key().startsWith("Sony") ? padOff : keyboardOff) |= off;
+        }
+        check(goalsOff && padOff && !keyboardOff, "goals off on the controller only");
+    }
+    snapshot(tab, pictures + "/6-controller.png");
+
     // Off in the tray menu: the user's own lighting comes back.
     const int writes = keyboard->ledWrites;
     menu->actions()[0]->trigger();
     wait(300);
     check(keyboard->active_mode == 1 && keyboard->colors[100] == ToRGBColor(10, 20, 30),
           "tray switch off restores the user's lighting");
+    check(pad->colors[0] == 0, "and the controller's"); 
     game.sendUntil("UpdateState", 5);
     wait(500);
     check(keyboard->active_mode == 1 && keyboard->ledWrites == writes,
@@ -395,6 +477,8 @@ int main(int argc, char** argv)
     resources.Rescan({reborn});
     delete keyboard;
     delete twin;
+    delete pad;
+    delete board;
     wait(600);
     check(reborn->active_mode == 0 && reborn->colors[100] == rgb(0xFF5000),
           "follows the keyboard through a rescan");
@@ -404,6 +488,8 @@ int main(int argc, char** argv)
     wait(300);
     check(reborn->active_mode == 0 && reborn->modeWrites >= 2,
           "unloading sends the user's mode again");
+    check(!(reborn->flags & CONTROLLER_FLAG_RESET_BEFORE_UPDATE),
+          "unloading takes the plugin's OpenRGB flag off again");
     check(resources.listCallbacks.empty() && resources.startCallbacks.empty(),
           "callbacks removed");
     check(loader.unload(), "the library unloads");
