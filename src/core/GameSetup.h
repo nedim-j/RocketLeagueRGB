@@ -31,6 +31,8 @@ QString findSettings();
 // Whether the game runs. proc is only used on Linux.
 bool running(const QString& proc = "/proc", const QString& exe = GAME_EXE);
 
+// Whether the file has the Stats API on (PacketSendRate above 0).
+bool isOn(const QString& path);
 // Sets PacketSendRate; keeps the original next to it as .bak.
 Result enable(const QString& path, int rate = 2);
 // Puts the .bak back.

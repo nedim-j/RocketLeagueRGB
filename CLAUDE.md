@@ -4,11 +4,13 @@
 
 RocketLeagueRGB is an OpenRGB plugin (C++17, Qt 6) that turns Rocket League
 match events (from the game's official local Stats API) into effects on RGB
-devices. Linux first: Fedora with KDE Wayland, Rocket League through
-Steam/Proton, OpenRGB 1.1 (plugin API 5; release 0.2.0 was the last for
-OpenRGB 1.0rc2). A Windows build runs in `.github/workflows/windows.yml`
-(MSVC 2022, Qt 6.8.3, like OpenRGB 1.1's own Windows build). It draws on several devices at once (e.g. a
-keyboard and a game controller's light bar): `App` keeps one engine and
+devices. Linux and Windows: developed on Fedora with KDE Wayland, Rocket
+League through Steam/Proton; OpenRGB 1.1 (plugin API 5; release 0.2.0 was the
+last for OpenRGB 1.0rc2). Windows builds (`.github/workflows/windows.yml`) use
+MSVC 2022 and Qt 6.8.3, like OpenRGB 1.1's own Windows build. A version tag
+(`v0.3.0`, matching `project(VERSION)` in CMakeLists.txt) makes the GitHub
+release with both files (`.github/workflows/release.yml`). It draws on
+several devices at once (e.g. a keyboard and a game controller's light bar): `App` keeps one engine and
 player per device in use. Tested devices and their quirks: `docs/devices/`.
 
 There used to be a Python version (0.1.0). It is no longer part of this
@@ -100,6 +102,10 @@ repository and is not to be kept in step.
 - Values that are zero or false are left out of `UpdateState` (e.g. `Boost`).
 - Goals and stat events carry only names, no IDs: the engine learns the user's
   name from `UpdateState` by their ID.
+- `UpdateState`'s `Game.Target` (Name, Shortcut, TeamNum, no ID) is the player
+  the camera follows: the user in their own match, others in replays and
+  after the match. With no player chosen, the app takes it, matched by
+  Shortcut.
 - One crossbar hit can send up to seven `CrossbarHit` messages; only those with
   `ImpactForce` >= 300 count (adjustable under Advanced).
 - Countdown to kickoff is exactly 4 seconds (`CountdownBegin` to `RoundStarted`).

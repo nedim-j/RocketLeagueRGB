@@ -91,6 +91,7 @@ void RocketLeagueTab::showEvent(QShowEvent* event)
     QWidget::showEvent(event);
     m_ownTimer->start();
     refreshPicture();
+    refreshStatus();  // e.g. a game update switched the Stats API off
 }
 
 void RocketLeagueTab::hideEvent(QHideEvent* event)
@@ -265,7 +266,8 @@ QWidget* RocketLeagueTab::buildSetup()
     auto* box = new QGroupBox("Setup");
     auto* column = new QVBoxLayout(box);
     column->addWidget(note("1. Close Rocket League.  2. Press Set up: it switches on the game's "
-                           "Stats API.  3. Start a match and choose yourself below."));
+                           "Stats API.  3. Start a match: you are found by yourself. If it's the "
+                           "wrong player, choose yourself below."));
     auto* buttons = new QHBoxLayout;
     auto* setUp = new QPushButton("Set up");
     setUp->setToolTip("Switches on the game's Stats API. The game's file is backed up first.");
@@ -679,10 +681,12 @@ void RocketLeagueTab::refreshStatus()
         m_onButton->setChecked(m_app->effectsOn());
     }
     showOnButton(m_app->effectsOn());
-    m_gameStatus->setText(m_app->gameConnected()
-                              ? "Connected."
-                              : "Waiting for Rocket League. If this stays while the game "
-                                "runs, close the game and press Set up.");
+    const bool apiOff = !m_app->gameConnected() && m_app->statsApiOff();
+    m_gameStatus->setText(m_app->gameConnected() ? "Connected."
+                          : apiOff ? "The game's Stats API is off. Close Rocket League and "
+                                     "press Set up."
+                                   : "Waiting for Rocket League. If this stays while the game "
+                                     "runs, close the game and press Set up.");
     const Settings& s = m_app->settings();
     QString who = s.playerName;
     for (const SeenPlayer& p : m_app->players())  // the name in this match
@@ -691,11 +695,12 @@ void RocketLeagueTab::refreshStatus()
     if (who.isEmpty() && !s.primaryId.isEmpty())
         who = QString("The %1 player with ID %2").arg(platform(s.primaryId),
                                                       s.primaryId.section('|', 1, 1));
-    QString summary = m_app->gameConnected() ? "Game connected." : "Waiting for Rocket League.";
+    QString summary = m_app->gameConnected() ? "Game connected."
+                      : apiOff ? "The game's Stats API is off: close Rocket League and press "
+                                 "Set up in the Setup tab."
+                               : "Waiting for Rocket League.";
     if (who.isEmpty()) {
-        m_playerStatus->setText("Not chosen yet. Start a match, then choose yourself under "
-                                "Setup.");
-        summary += " Choose yourself in the Setup tab.";
+        m_playerStatus->setText("Not known yet. Start a match: you are found by yourself.");
     } else if (m_app->playerFound()) {
         m_playerStatus->setText(QString("%1, %2 team.").arg(who, teamName(m_app->team())));
         summary += QString(" You: %1, %2 team.").arg(who, teamName(m_app->team()));

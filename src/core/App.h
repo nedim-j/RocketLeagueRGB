@@ -91,6 +91,9 @@ public:
     game::Result setUp();
     game::Result undo();
     QString gameFile() const;  // the file setup changes, or empty
+    // The game was found, but its file has the Stats API off (never set up,
+    // or reset by a game update).
+    bool statsApiOff() const;
     // How the game is found and whether it runs; tests use their own.
     void setGameChecks(std::function<QString()> find, std::function<bool()> running);
 
@@ -138,6 +141,7 @@ private:
     const Output* output(const QString& id) const;
     DeviceSettings defaultsFor(const AvailableDevice& device) const;
     void rememberPlayers(const QJsonObject& data);
+    void chooseCameraPlayer(const QJsonObject& data);
     bool liveSink(Output& out, const Paint* paint);
     bool previewSink(Output& out, const Paint* paint);
     void runPreview();

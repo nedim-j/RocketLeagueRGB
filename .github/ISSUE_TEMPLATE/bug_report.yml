@@ -18,11 +18,11 @@ body:
   - type: input
     id: system
     attributes:
-      label: Distribution, plugin version, OpenRGB version
+      label: System (Linux distribution or Windows), plugin version, OpenRGB version
       placeholder: Fedora 44, 0.3.0, OpenRGB 1.1
   - type: textarea
     id: log
     attributes:
       label: Log
-      description: "Lines with RocketLeagueRGB from OpenRGB's log (`~/.config/OpenRGB/logs`). Remove player names if you like."
+      description: "Lines with RocketLeagueRGB from OpenRGB's log (`~/.config/OpenRGB/logs` on Linux, `%APPDATA%\\OpenRGB\\logs` on Windows). Remove player names if you like."
       render: text

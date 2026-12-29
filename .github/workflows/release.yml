@@ -1,0 +1,88 @@
+name: Release
+
+# On a version tag (v0.3.0): builds the plugin for Linux and Windows and makes
+# a GitHub release with both files and the changelog's notes for the version.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    # Ubuntu's Qt 6.4: a plugin built on an older Qt 6 also runs on newer ones.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the version in CMakeLists.txt
+        run: grep -q "VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y cmake ninja-build
+          qt6-base-dev qt6-qpa-plugins libgl-dev
+      - run: scripts/get-openrgb.sh
+      - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENRGB_DIR="$PWD/third_party/OpenRGB"
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: build/libRocketLeagueRGB.so
+          if-no-files-found: error
+
+  windows:
+    # Like OpenRGB 1.1's own Windows build: MSVC 2022, 64-bit, Qt 6.8.3.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          cache: true
+      - shell: bash
+        run: scripts/get-openrgb.sh
+      - shell: bash
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENRGB_DIR="$PWD/third_party/OpenRGB"
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: build/libRocketLeagueRGB.dll
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Notes from the changelog
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" files/libRocketLeagueRGB.so
+          files/libRocketLeagueRGB.dll --title "RocketLeagueRGB $GITHUB_REF_NAME"
+          --notes-file notes.md --verify-tag

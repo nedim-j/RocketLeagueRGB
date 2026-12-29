@@ -195,6 +195,42 @@ private Q_SLOTS:
         QCOMPARE(Settings::load(f.path).primaryId, MY_ID);
     }
 
+    void choosesThePlayerTheCameraFollows()
+    {
+        Fixture f([](Settings& s) { s.primaryId.clear(); });
+        QJsonObject state = myState();
+        QJsonObject game{{"bHasTarget", true}, {"bReplay", true}, {"Target", ME}};
+        state["Game"] = game;
+        f.app->feed("UpdateState", state);
+        QVERIFY(f.app->settings().primaryId.isEmpty());  // not during a replay
+        game.remove("bReplay");
+        state["Game"] = game;
+        f.app->feed("UpdateState", state);
+        QCOMPARE(f.app->settings().primaryId, MY_ID);
+        QCOMPARE(f.app->settings().playerName, QString("Me"));
+        QVERIFY(f.app->playerFound());
+        QCOMPARE(f.app->team(), 1);
+        QCOMPARE(Settings::load(f.path).primaryId, MY_ID);
+
+        // A chosen player stays, whoever the camera follows.
+        game["Target"] = FOE;
+        state["Game"] = game;
+        f.app->feed("UpdateState", state);
+        QCOMPARE(f.app->settings().primaryId, MY_ID);
+    }
+
+    void neverChoosesABot()
+    {
+        Fixture f([](Settings& s) { s.primaryId.clear(); });
+        QJsonObject state = myState();
+        QJsonArray players = state["Players"].toArray();
+        players[0] = with(FOE, {{"PrimaryId", "Unknown|0|0"}});
+        state["Players"] = players;
+        state["Game"] = QJsonObject{{"bHasTarget", true}, {"Target", FOE}};
+        f.app->feed("UpdateState", state);
+        QVERIFY(f.app->settings().primaryId.isEmpty());
+    }
+
     void setUpAndUndo()
     {
         // A game file of the test's own: the real game is never touched.
@@ -208,11 +244,13 @@ private Q_SLOTS:
         Fixture f([](Settings& s) { s.colors["blue"] = 0x111111; });
         bool running = true;
         f.app->setGameChecks([&] { return user; }, [&] { return running; });
+        QVERIFY(f.app->statsApiOff());
         QVERIFY(!f.app->setUp().ok);  // not while the game runs
         QVERIFY(!QFile::exists(user + ".bak"));
         running = false;
         const game::Result r = f.app->setUp();
         QVERIFY2(r.ok, qPrintable(r.message));
+        QVERIFY(!f.app->statsApiOff());
         QCOMPARE(f.app->settings().gameFile, user);
         QVERIFY(QFile::exists(user + ".bak"));
 

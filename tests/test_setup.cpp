@@ -117,12 +117,15 @@ private Q_SLOTS:
         QVERIFY(r.ok);
         QVERIFY(r.message.contains("now on"));
         QCOMPARE(read(path), QByteArray(INI).replace("Rate=0", "Rate=2"));
+        QVERIFY(game::isOn(path));
+        QVERIFY(!game::isOn(path + ".bak"));
         QCOMPARE(read(path + ".bak"), INI);
         const game::Result again = game::enable(path, 5);
         QVERIFY(again.ok && again.message.contains("already on"));
         write(path, "[x]\n");
         QVERIFY(!game::enable(path).ok);
         QVERIFY(!game::enable(home.path() + "/missing.ini").ok);
+        QVERIFY(!game::isOn(home.path() + "/missing.ini"));
     }
 
     void undoPutsTheFileBack()

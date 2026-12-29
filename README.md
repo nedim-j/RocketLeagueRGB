@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/nedim-j/RocketLeagueRGB/actions/workflows/ci.yml/badge.svg)](https://github.com/nedim-j/RocketLeagueRGB/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-![Platform: Linux](https://img.shields.io/badge/platform-Linux-informational)
+![Platform: Linux | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20Windows-informational)
 
 An [OpenRGB](https://openrgb.org) plugin: your RGB devices react to your Rocket League
 match. Goals, saves, demolitions, crossbar hits, the kickoff countdown, your boost and
@@ -17,7 +17,8 @@ the live score.
   layout.
 - **Your lighting stays yours.** After a match, your devices get their own
   lighting back, without you doing anything.
-- **Made for Linux.** It works with Rocket League running through Proton.
+- **Linux and Windows.** On Linux it works with Rocket League running
+  through Proton.
 
 <!-- A short GIF or video of the effects in a match goes here. -->
 
@@ -44,7 +45,7 @@ Every effect has an on/off switch, colour pickers and a Preview button. Under
 
 ## Requirements
 
-- Linux
+- Linux or Windows
 - OpenRGB 1.1 (plugin API 5), with a device it can set light by light. For
   OpenRGB 1.0rc2 (plugin API 4, such as Fedora's `openrgb-1.0~rc2` package),
   use release 0.2.0.
@@ -53,7 +54,8 @@ Every effect has an on/off switch, colour pickers and a Preview button. Under
   version. Take OpenRGB from [openrgb.org](https://openrgb.org/releases.html)
   (the project's own packages and AppImage), or build it from its source (see
   [Build OpenRGB yourself](#build-openrgb-yourself)).
-- Rocket League on Steam (Proton). Other launchers work, but you switch the
+- Rocket League on Steam (on Linux through Proton), or from Epic Games on
+  Windows. Other launchers work, but you switch the
   Stats API on yourself (see [Known limits](#known-limits)).
 
 ## Devices
@@ -81,6 +83,23 @@ Which devices have been tried, and what's known about each:
 [docs/devices](docs/devices/README.md). If your device doesn't work, please
 [open an issue](https://github.com/nedim-j/RocketLeagueRGB/issues/new/choose).
 
+## Install
+
+1. Download the plugin file for your system from the
+   [latest release](https://github.com/nedim-j/RocketLeagueRGB/releases/latest):
+   `libRocketLeagueRGB.so` for Linux, `libRocketLeagueRGB.dll` for Windows.
+2. In OpenRGB: Settings → Plugins → "Install Plugin", and choose the file.
+3. Restart OpenRGB. The "Rocket League" tab appears.
+
+To update, install the new file the same way: it replaces the old one, and
+your settings stay.
+
+Built it yourself (see [Build](#build))? Install it with
+`cmake --install build --prefix ~/.config/OpenRGB/plugins`, or choose
+`build/libRocketLeagueRGB.so` under "Install Plugin".
+
+Run only one OpenRGB: the window. If you also run `openrgb --server`, stop it.
+
 ## Build
 
 You need CMake, a C++17 compiler, Qt 6 (the same as your OpenRGB) and OpenRGB's
@@ -100,6 +119,9 @@ scripts/get-openrgb.sh
 cmake -B build -DOPENRGB_DIR="$PWD/third_party/OpenRGB" -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
+
+On Windows, the steps are in `.github/workflows/windows.yml` (MSVC 2022 and
+Qt 6.8.3, like OpenRGB 1.1's own Windows build).
 
 The plugin is tied to OpenRGB's plugin interface. Built against another
 OpenRGB version, it may not load, or it can crash OpenRGB. When you update
@@ -126,17 +148,6 @@ To remove it again, run `sudo make uninstall` in the same folder.
 Your OpenRGB settings and profiles stay; OpenRGB 1.1 converts old profiles
 the first time it starts.
 
-## Install
-
-```sh
-cmake --install build --prefix ~/.config/OpenRGB/plugins
-```
-
-Or use OpenRGB's Settings → Plugins → "Install Plugin" with
-`build/libRocketLeagueRGB.so`. Then restart OpenRGB.
-
-Run only one OpenRGB: the window. If you also run `openrgb --server`, stop it.
-
 ## If something doesn't work
 
 - **No "Rocket League" tab:** your OpenRGB is probably older or newer than the
@@ -148,7 +159,8 @@ Run only one OpenRGB: the window. If you also run `openrgb --server`, stop it.
   more devices.
 - **A device acts strangely:** update OpenRGB first, then see
   [docs/devices](docs/devices/README.md).
-- **Logs:** OpenRGB's log files are in `~/.config/OpenRGB/logs`. The plugin's
+- **Logs:** OpenRGB's log files are in `~/.config/OpenRGB/logs` on Linux and
+  in `%APPDATA%\OpenRGB\logs` on Windows. The plugin's
   lines start with `[RocketLeagueRGB]`. Please add them when you
   [open an issue](https://github.com/nedim-j/RocketLeagueRGB/issues/new/choose).
 
@@ -157,10 +169,15 @@ Run only one OpenRGB: the window. If you also run `openrgb --server`, stop it.
 In OpenRGB's "Rocket League" tab, under **Setup**:
 
 1. Close Rocket League and press **Set up**. It switches the game's Stats API
-   on. The game's file is backed up first, as `TAStatsAPI.ini.bak`.
-2. Start a match and choose yourself under "Which player are you?".
+   on. The game's file is backed up first, with `.bak` added to its name.
+2. Start a match. The plugin finds you by itself: it takes the player the
+   game's camera follows. If that's ever the wrong player, choose yourself
+   under "Which player are you?" and press **This is me**.
 
 That's all. From now on, the effects start with every match.
+
+A game update or a fresh install can switch the Stats API off again. The tab
+then says so: close Rocket League and press **Set up** again.
 
 To start with your computer, switch on "Start at Login" (and "Start Minimized")
 in OpenRGB's settings.
@@ -265,9 +282,10 @@ used.
 
 ## Known limits
 
-- Linux first. Windows is untested.
-- "Set up" finds Steam installs. For other launchers, edit `TAStatsAPI.ini`
-  yourself: set `PacketSendRate` above 0.
+- "Set up" finds Steam installs, and on Windows also Epic Games in its
+  default folder. For other places, edit the game's `TAStatsAPI.ini` (or
+  `DefaultStatsAPI.ini`) yourself: set `PacketSendRate` above 0.
+- The plugin files are for 64-bit systems.
 - Some devices have their own quirks in OpenRGB; see
   [docs/devices](docs/devices/README.md).
 

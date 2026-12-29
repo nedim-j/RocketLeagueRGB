@@ -159,6 +159,15 @@ bool running(const QString& proc, const QString& exe)
 #endif
 }
 
+bool isOn(const QString& path)
+{
+    QByteArray raw;
+    if (!readFile(path, &raw))
+        return false;
+    const QRegularExpressionMatch match = rateLine().match(QString::fromLatin1(raw));
+    return match.hasMatch() && match.captured(2).toDouble() > 0;
+}
+
 Result enable(const QString& path, int rate)
 {
     QByteArray raw;

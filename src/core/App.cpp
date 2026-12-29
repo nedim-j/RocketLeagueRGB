@@ -385,6 +385,32 @@ void App::rememberPlayers(const QJsonObject& data)
         m_players = players;
         emit playersChanged();
     }
+    if (m_settings.primaryId.isEmpty())
+        chooseCameraPlayer(data);
+}
+
+// In your own match the game's camera follows you: with no player chosen yet,
+// take that one. Not during replays or after the match (the camera moves to
+// others then), and never a bot. "This is me" still changes it.
+void App::chooseCameraPlayer(const QJsonObject& data)
+{
+    const QJsonObject game = data.value("Game").toObject();
+    if (!game.value("bHasTarget").toBool() || game.value("bReplay").toBool() ||
+        game.value("bHasWinner").toBool())
+        return;
+    // Values that are zero are left out, so a missing Shortcut is 0.
+    const int shortcut = game.value("Target").toObject().value("Shortcut").toInt(0);
+    for (const QJsonValue& value : data.value("Players").toArray()) {
+        const QJsonObject p = value.toObject();
+        const QString id = p.value("PrimaryId").toString();
+        if (p.value("Shortcut").toInt(0) != shortcut || id.isEmpty() ||
+            id.section('|', 0, 0) == "Unknown")
+            continue;
+        qInfo("[RocketLeagueRGB] chose you as the player the game's camera follows");
+        choosePlayer({p.value("Name").toString(), id,
+                      p.value("TeamNum").isDouble() ? p.value("TeamNum").toInt() : -1});
+        return;
+    }
 }
 
 // --- setup and undo ---------------------------------------------------------
@@ -394,6 +420,12 @@ QString App::gameFile() const
     if (!m_settings.gameFile.isEmpty() && QFile::exists(m_settings.gameFile))
         return m_settings.gameFile;
     return m_findGame();
+}
+
+bool App::statsApiOff() const
+{
+    const QString path = gameFile();
+    return !path.isEmpty() && QFile::exists(path) && !game::isOn(path);
 }
 
 void App::setGameChecks(std::function<QString()> find, std::function<bool()> running)

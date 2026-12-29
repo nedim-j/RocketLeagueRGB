@@ -6,9 +6,23 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
+For OpenRGB 1.1, on Linux and Windows.
+
+### Added
+
+- Windows: a plugin file for OpenRGB 1.1 on Windows. Set up finds the game in
+  Documents, in Steam and in Epic Games' default folder.
+- You are found by yourself: the plugin takes the player the game's camera
+  follows. "This is me" is only needed if that's the wrong player.
+- The tab says when the game's Stats API is off (never set up, or switched
+  off by a game update or a fresh install).
+- Each release has the plugin files for Linux and Windows.
+
 ### Changed
 
-- Needs OpenRGB 1.1 (plugin API 5) and Qt 6. For OpenRGB 1.0, use 0.2.0.
+- Needs OpenRGB 1.1 (plugin API 5) and Qt 6. For OpenRGB 1.0rc2, use 0.2.0.
 - Log lines go to OpenRGB's own log too.
 - Talks to the game on the system's sockets instead of Qt Network, which
   OpenRGB's Windows build doesn't include.
@@ -17,11 +31,6 @@ All notable changes are listed here. The format follows
 - A changed mode is sent again shortly after, as OpenRGB can drop a request
   made while it is still sending. This replaces OpenRGB's reset flag, which
   plugins can no longer set.
-
-### Added
-
-- Finds the game's settings file and the running game on Windows (not tried
-  yet). A build for Windows runs on GitHub.
 
 ## [0.2.0] - 2026-12-28
 
@@ -80,6 +89,7 @@ longer part of this project.
 - `--dry-run`, `--record` and `--replay` for trying effects without the game.
 - systemd user service and udev rule.
 
-[Unreleased]: https://github.com/nedim-j/RocketLeagueRGB/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/nedim-j/RocketLeagueRGB/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/nedim-j/RocketLeagueRGB/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/nedim-j/RocketLeagueRGB/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/nedim-j/RocketLeagueRGB/releases/tag/v0.1.0

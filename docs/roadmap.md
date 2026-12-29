@@ -20,11 +20,12 @@ Ideas and help are welcome: please open an issue.
       light bar
 - [x] Effects for each device on their own: e.g. flashes only on the
       keyboard, the team colour only on the controller
+- [x] OpenRGB 1.1, on Linux and Windows, with plugin files on each release
+- [x] Finds you by itself: the player the game's camera follows
 
 ## Next
 
-- [ ] Release builds for Linux; packages (AUR, Fedora COPR)
-- [ ] Windows: a build runs on GitHub; not yet tried on a real PC
+- [ ] Packages (AUR, Fedora COPR)
 - [ ] Keep writes to devices low; find out whether colour changes wear a
       device's memory
 

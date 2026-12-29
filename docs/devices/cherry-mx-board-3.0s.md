@@ -4,7 +4,7 @@
 |---|---|
 | Type | Keyboard, full size, per-key RGB |
 | USB ID | `046a:0079` |
-| Tried with | OpenRGB 1.0rc2 and 1.1 (Fedora 44) |
+| Tried with | OpenRGB 1.0rc2 and 1.1 (Fedora 44), OpenRGB 1.1 (Windows) |
 | Status | Tested in real matches |
 
 ## In OpenRGB
