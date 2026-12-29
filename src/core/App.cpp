@@ -393,7 +393,7 @@ QString App::gameFile() const
 {
     if (!m_settings.gameFile.isEmpty() && QFile::exists(m_settings.gameFile))
         return m_settings.gameFile;
-    return game::findSettings(QDir::homePath());
+    return game::findSettings();
 }
 
 game::Result App::setUp()

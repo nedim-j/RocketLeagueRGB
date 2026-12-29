@@ -1,15 +1,18 @@
 #include "OpenRGBDevice.h"
 
-#include "ProfileManager.h"
-#include "RGBController.h"
-#include "ResourceManagerInterface.h"
-#include "SettingsManager.h"
+#include "OpenRGBPluginInterface.h"
+#include "RGBControllerInterface.h"
 
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 namespace {
+
+constexpr auto SETTLE_WINDOW = std::chrono::seconds(2);
 
 // OpenRGB keeps colours as 0x00BBGGRR. Not with its ToRGBColor macro: it
 // doesn't put its arguments in brackets, so "c & 0xFF" inside it goes wrong.
@@ -21,6 +24,11 @@ RGBColor toOpenRGB(rl::Rgb c)
 rl::Rgb fromOpenRGB(RGBColor c)
 {
     return rl::Rgb(((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF));
+}
+
+const char* text(const std::string& s)
+{
+    return s.c_str();
 }
 
 // Linux shows the lights of some HID devices (a game controller's light bar)
@@ -58,26 +66,96 @@ long kernelColor(const std::string& location)
 #endif
 }
 
+// --- OpenRGB's profiles ---------------------------------------------------------
+//
+// OpenRGB 1.1 keeps each profile as a JSON file in <config>/profiles, with
+// "profile_name" and "controllers": the description of each device. Plugins
+// can only load a whole profile (every device), so the plugin reads the file
+// and puts one device's part back itself, the way OpenRGB does it.
+
+unsigned int number(const QJsonValue& v)
+{
+    return unsigned(v.toDouble());
+}
+
+// Like OpenRGB's ProfileManager::LoadControllerFromListWithOptions.
+bool sameDevice(const QJsonObject& saved, RGBControllerInterface* c)
+{
+    const std::string location = c->GetLocation();
+    const std::string savedLocation = saved.value("location").toString().toStdString();
+    bool locationSame;
+    if (location.rfind("HID: ", 0) == 0) {
+        locationSame = true;  // changes between runs as devices come and go
+    } else if (location.rfind("I2C: ", 0) == 0) {
+        const auto comma = location.rfind(", ");  // the bus number changes too
+        locationSame = comma != std::string::npos &&
+                       savedLocation.find(location.substr(comma + 2)) != std::string::npos;
+    } else {
+        locationSame = savedLocation == location;
+    }
+    const bool renamed = (number(saved.value("flags")) & CONTROLLER_FLAG_MANUALLY_CONFIGURED_NAME) ||
+                         (c->GetFlags() & CONTROLLER_FLAG_MANUALLY_CONFIGURED_NAME);
+    return number(saved.value("type")) == unsigned(c->GetDeviceType()) &&
+           (renamed || saved.value("name").toString().toStdString() == c->GetName()) &&
+           saved.value("description").toString().toStdString() == c->GetDescription() &&
+           saved.value("version").toString().toStdString() == c->GetVersion() &&
+           saved.value("serial").toString().toStdString() == c->GetSerial() && locationSame;
+}
+
+struct Profile {
+    QString name;
+    QJsonArray controllers;
+};
+
+std::vector<Profile> readProfiles(const QString& dir)
+{
+    std::vector<Profile> profiles;
+    if (dir.isEmpty())
+        return profiles;
+    const QDir folder(dir);
+    for (const QString& file : folder.entryList({"*.json"}, QDir::Files, QDir::Name)) {
+        QFile f(folder.filePath(file));
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+        if (o.value("profile_name").isString())
+            profiles.push_back({o.value("profile_name").toString(), o.value("controllers").toArray()});
+    }
+    return profiles;
+}
+
+// How many devices of the same name come before this one in OpenRGB's list.
+int twinIndex(RGBControllerInterface* c, const std::vector<RGBControllerInterface*>& all)
+{
+    int before = 0;
+    for (RGBControllerInterface* other : all) {
+        if (other == c)
+            break;
+        before += other->GetName() == c->GetName();
+    }
+    return before;
+}
+
+// The device's entry in a profile, or an empty object. A profile can hold
+// the same model twice (OpenRGB lists some keyboards twice, with the same
+// location): then the entry at the same place in OpenRGB's list counts.
+QJsonObject entryFor(const QJsonArray& controllers, RGBControllerInterface* c, int before)
+{
+    for (const QJsonValue& v : controllers) {
+        const QJsonObject saved = v.toObject();
+        if (!sameDevice(saved, c))
+            continue;
+        if (before-- == 0)
+            return saved;
+    }
+    return {};
+}
+
 }  // namespace
 
-OpenRGBDevice::OpenRGBDevice(RGBController* controller) : m_controller(controller) {}
+OpenRGBDevice::OpenRGBDevice(RGBControllerInterface* controller) : m_controller(controller) {}
 
-OpenRGBDevice::~OpenRGBDevice()
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_controller && m_addedResetFlag)
-        m_controller->flags &= ~unsigned(CONTROLLER_FLAG_RESET_BEFORE_UPDATE);
-}
-
-// The controller is gone or replaced: touch nothing of it any more.
-void OpenRGBDevice::forgetController()
-{
-    m_controller = nullptr;
-    m_taken = false;
-    m_addedResetFlag = false;
-}
-
-RGBController* OpenRGBDevice::controller() const
+RGBControllerInterface* OpenRGBDevice::controller() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_controller;
@@ -89,19 +167,13 @@ QString OpenRGBDevice::problem() const
     return m_problem;
 }
 
-void OpenRGBDevice::attach(RGBController* controller)
+void OpenRGBDevice::setProfile(const QString& profilesDir, const QString& profile,
+                               const std::vector<RGBControllerInterface*>& all)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    forgetController();
-    m_controller = controller;
-    m_problem.clear();
-}
-
-void OpenRGBDevice::setProfile(ResourceManagerInterface* resources, const std::string& profile)
-{
-    std::lock_guard<std::mutex> lock(m_mutex);
-    m_resources = resources;
+    m_profilesDir = profilesDir;
     m_profile = profile;
+    m_twinIndex = m_controller ? twinIndex(m_controller, all) : 0;
 }
 
 void OpenRGBDevice::resend()
@@ -110,41 +182,63 @@ void OpenRGBDevice::resend()
     m_resend = true;
 }
 
-void OpenRGBDevice::detachIfGone(ResourceManagerInterface* resources)
+void OpenRGBDevice::onModeChange(std::function<void()> callback)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_controller || !resources)
-        return;
-    for (RGBController* c : resources->GetRGBControllers())
-        if (c == m_controller)
-            return;
-    forgetController();
+    m_onModeChange = std::move(callback);
 }
 
-void OpenRGBDevice::detach()
+void OpenRGBDevice::detachIfGone(const std::vector<RGBControllerInterface*>& controllers)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    forgetController();
+    if (!m_controller)
+        return;
+    for (RGBControllerInterface* c : controllers)
+        if (c == m_controller)
+            return;
+    m_controller = nullptr;
+    m_taken = false;
+}
+
+bool OpenRGBDevice::perLed(int mode) const
+{
+    return mode >= 0 && mode < int(m_controller->GetModeCount()) &&
+           (m_controller->GetModeFlags(unsigned(mode)) & MODE_FLAG_HAS_PER_LED_COLOR) &&
+           m_controller->GetModeColorMode(unsigned(mode)) == MODE_COLORS_PER_LED;
 }
 
 // A mode that takes a colour per LED: the current one, "Direct", or any.
 int OpenRGBDevice::perLedMode() const
 {
-    const auto& modes = m_controller->modes;
-    const int active = m_controller->active_mode;
-    auto perLed = [&](int i) {
-        return (modes[i].flags & MODE_FLAG_HAS_PER_LED_COLOR) &&
-               modes[i].color_mode == MODE_COLORS_PER_LED;
-    };
-    if (active >= 0 && active < int(modes.size()) && perLed(active))
+    const int active = m_controller->GetActiveMode();
+    if (perLed(active))
         return active;
-    for (int i = 0; i < int(modes.size()); i++)
-        if (perLed(i) && modes[i].name == "Direct")
+    const int count = int(m_controller->GetModeCount());
+    for (int i = 0; i < count; i++)
+        if (perLed(i) && m_controller->GetModeName(unsigned(i)) == "Direct")
             return i;
-    for (int i = 0; i < int(modes.size()); i++)
+    for (int i = 0; i < count; i++)
         if (perLed(i))
             return i;
     return -1;
+}
+
+void OpenRGBDevice::setMode(int mode)
+{
+    m_controller->SetActiveMode(mode);  // and asks OpenRGB to send it
+    m_modeChangedAt = std::chrono::steady_clock::now();
+    if (m_onModeChange)
+        m_onModeChange();
+}
+
+void OpenRGBDevice::settle()
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_controller || std::chrono::steady_clock::now() - m_modeChangedAt > SETTLE_WINDOW)
+        return;
+    m_controller->UpdateMode();
+    if (perLed(m_controller->GetActiveMode()))
+        m_controller->UpdateLEDs();
 }
 
 bool OpenRGBDevice::show(const rl::Paint& paint)
@@ -157,46 +251,50 @@ bool OpenRGBDevice::show(const rl::Paint& paint)
         return false;
     }
     if (m_taken && m_resend) {
-        qInfo("[RocketLeagueRGB] sending the mode of %s again", m_controller->name.c_str());
-        m_controller->SetMode(m_mode);
-    } else if (m_taken && std::chrono::steady_clock::now() - m_takenAt < MODE_AGAIN_FOR) {
-        m_controller->SetMode(m_mode);
-    } else if (m_taken && m_controller->active_mode != m_mode) {
+        qInfo("[RocketLeagueRGB] sending the mode of %s again", text(m_controller->GetName()));
+        setMode(m_mode);
+    } else if (m_taken && m_controller->GetActiveMode() != m_mode) {
         // Something else (a profile, the Devices tab) changed the mode: that is
         // the user's lighting now, for later. Take the device back.
         qInfo("[RocketLeagueRGB] mode of %s changed elsewhere, switching back",
-              m_controller->name.c_str());
-        m_savedMode = m_controller->active_mode;
-        m_controller->SetMode(m_mode);
+              text(m_controller->GetName()));
+        m_savedMode = m_controller->GetActiveMode();
+        setMode(m_mode);
     }
+    const unsigned int count = m_controller->GetLEDCount();
     if (!m_taken) {
         const int mode = perLedMode();
         if (mode < 0) {
             if (m_problem.isEmpty())
-                qWarning("[RocketLeagueRGB] %s has no per-key mode", m_controller->name.c_str());
+                qWarning("[RocketLeagueRGB] %s has no per-LED mode", text(m_controller->GetName()));
             m_problem = "This device can't be set light by light.";
             return false;
         }
-        if (!(m_controller->flags & CONTROLLER_FLAG_RESET_BEFORE_UPDATE)) {
-            m_controller->flags |= CONTROLLER_FLAG_RESET_BEFORE_UPDATE;
-            m_addedResetFlag = true;
-        }
-        m_savedMode = m_controller->active_mode;
-        m_savedColors = m_controller->colors;
-        m_kernelColor = kernelColor(m_controller->location);
+        m_savedMode = m_controller->GetActiveMode();
+        m_savedColors.clear();
+        for (unsigned int i = 0; i < count; i++)
+            m_savedColors.push_back(m_controller->GetColor(i));
+        m_savedZoneModes.clear();
+        for (unsigned int z = 0; z < m_controller->GetZoneCount(); z++)
+            m_savedZoneModes.push_back(m_controller->GetZoneActiveMode(z));
+        m_kernelColor = kernelColor(m_controller->GetLocation());
         qInfo("[RocketLeagueRGB] taking over %s (%s): mode %d -> %d \"%s\"",
-              m_controller->name.c_str(), m_controller->location.c_str(), m_savedMode, mode,
-              m_controller->modes[mode].name.c_str());
+              text(m_controller->GetName()), text(m_controller->GetLocation()), m_savedMode, mode,
+              text(m_controller->GetModeName(unsigned(mode))));
+        // Zones with a mode of their own would keep it: they follow the
+        // device's mode while it is drawn on.
+        for (unsigned int z = 0; z < m_savedZoneModes.size(); z++)
+            if (m_savedZoneModes[z] >= 0)
+                m_controller->SetZoneActiveMode(z, -1);
         // Always: OpenRGB doesn't read the mode from the device, so its idea
         // of the mode can be wrong until a mode was sent once.
-        m_controller->SetMode(mode);
         m_mode = mode;
         m_taken = true;
-        m_takenAt = std::chrono::steady_clock::now();
+        setMode(mode);
     }
-    const std::vector<rl::Rgb> colors = paint.expand(int(m_controller->colors.size()));
-    for (size_t i = 0; i < colors.size(); i++)
-        m_controller->colors[i] = toOpenRGB(colors[i]);
+    const std::vector<rl::Rgb> colors = paint.expand(int(count));
+    for (unsigned int i = 0; i < count; i++)
+        m_controller->SetColor(i, toOpenRGB(colors[i]));
     m_controller->UpdateLEDs();
     m_resend = false;
     m_problem.clear();
@@ -206,37 +304,74 @@ bool OpenRGBDevice::show(const rl::Paint& paint)
 // Like OpenRGB's own "Load Profile", for this device only.
 bool OpenRGBDevice::loadProfile()
 {
-    ProfileManager* profiles = m_resources ? m_resources->GetProfileManager() : nullptr;
-    if (!profiles || m_profile.empty())
+    if (m_profile.isEmpty())
         return false;
-    std::vector<RGBController*> saved = profiles->LoadProfileToList(m_profile, false);
-    // The profile can hold the same model twice (OpenRGB lists some keyboards
-    // twice): take the entry at the same place in the list.
-    std::vector<bool> used(saved.size(), false);
-    int before = 0;
-    for (RGBController* c : m_resources->GetRGBControllers()) {
-        if (c == m_controller)
-            break;
-        before += c->name == m_controller->name;
-    }
-    for (size_t i = 0; i < saved.size() && before > 0; i++)
-        if (saved[i]->name == m_controller->name) {
-            used[i] = true;
-            before--;
+    QJsonObject saved;
+    for (const Profile& p : readProfiles(m_profilesDir))
+        if (p.name == m_profile)
+            saved = entryFor(p.controllers, m_controller, m_twinIndex);
+    if (saved.isEmpty())
+        return false;
+    RGBControllerInterface* c = m_controller;
+
+    const QJsonArray modes = saved.value("modes").toArray();
+    const bool modesFit = modes.size() == int(c->GetModeCount());
+    if (modesFit) {
+        for (unsigned int i = 0; i < c->GetModeCount(); i++) {
+            const QJsonObject m = modes[int(i)].toObject();
+            if (m.value("name").toString().toStdString() != c->GetModeName(i) ||
+                number(m.value("flags")) != c->GetModeFlags(i) ||
+                number(m.value("speed_min")) != c->GetModeSpeedMin(i) ||
+                number(m.value("speed_max")) != c->GetModeSpeedMax(i) ||
+                number(m.value("brightness_min")) != c->GetModeBrightnessMin(i) ||
+                number(m.value("brightness_max")) != c->GetModeBrightnessMax(i) ||
+                number(m.value("colors_min")) != c->GetModeColorsMin(i) ||
+                number(m.value("colors_max")) != c->GetModeColorsMax(i))
+                continue;
+            c->SetModeSpeed(i, number(m.value("speed")));
+            c->SetModeBrightness(i, number(m.value("brightness")));
+            c->SetModeDirection(i, number(m.value("direction")));
+            c->SetModeColorMode(i, number(m.value("color_mode")));
+            const QJsonArray colors = m.value("colors").toArray();
+            c->SetModeColorsCount(i, unsigned(colors.size()));
+            for (int k = 0; k < colors.size(); k++)
+                c->SetModeColor(i, unsigned(k), RGBColor(number(colors[k])));
         }
-    const bool loaded =
-        profiles->LoadDeviceFromListWithOptions(saved, used, m_controller, false, true);
-    for (RGBController* c : saved)
-        delete c;
-    if (!loaded)
-        return false;
-    const int mode = m_controller->active_mode;
-    if (mode < 0 || mode >= int(m_controller->modes.size()))
-        return false;
-    m_controller->SetMode(mode);
-    if (m_controller->modes[mode].flags & MODE_FLAG_HAS_PER_LED_COLOR)
-        m_controller->UpdateLEDs();
-    return true;
+    }
+    const QJsonArray colors = saved.value("colors").toArray();
+    if (colors.size() == int(c->GetLEDCount()))
+        for (int i = 0; i < colors.size(); i++)
+            c->SetColor(unsigned(i), RGBColor(number(colors[i])));
+    if (modesFit)
+        setMode(int(saved.value("active_mode").toDouble()));
+    if (perLed(c->GetActiveMode()))
+        c->UpdateLEDs();
+
+    const QJsonArray zones = saved.value("zones").toArray();
+    if (zones.size() == int(c->GetZoneCount())) {
+        for (unsigned int z = 0; z < c->GetZoneCount(); z++) {
+            const QJsonObject zone = zones[int(z)].toObject();
+            const QJsonArray zoneModes = zone.value("modes").toArray();
+            if (zoneModes.isEmpty() || zoneModes.size() != int(c->GetZoneModeCount(z)) ||
+                zone.value("name").toString().toStdString() != c->GetZoneName(z))
+                continue;
+            for (unsigned int i = 0; i < c->GetZoneModeCount(z); i++) {
+                const QJsonObject m = zoneModes[int(i)].toObject();
+                if (m.value("name").toString().toStdString() != c->GetZoneModeName(z, i))
+                    continue;
+                c->SetZoneModeSpeed(z, i, number(m.value("speed")));
+                c->SetZoneModeBrightness(z, i, number(m.value("brightness")));
+                c->SetZoneModeDirection(z, i, number(m.value("direction")));
+                c->SetZoneModeColorMode(z, i, number(m.value("color_mode")));
+                const QJsonArray zc = m.value("colors").toArray();
+                c->SetZoneModeColorsCount(z, i, unsigned(zc.size()));
+                for (int k = 0; k < zc.size(); k++)
+                    c->SetZoneModeColor(z, i, unsigned(k), RGBColor(number(zc[k])));
+            }
+            c->SetZoneActiveMode(z, int(zone.value("active_mode").toDouble(-1)));
+        }
+    }
+    return modesFit;
 }
 
 bool OpenRGBDevice::restore()
@@ -248,10 +383,11 @@ bool OpenRGBDevice::restore()
     }
     m_resend = false;
     if (loadProfile()) {
+        const int mode = m_controller->GetActiveMode();
         qInfo("[RocketLeagueRGB] giving %s back its lighting from the profile \"%s\": "
               "mode %d \"%s\"",
-              m_controller->name.c_str(), m_profile.c_str(), m_controller->active_mode,
-              m_controller->modes[m_controller->active_mode].name.c_str());
+              text(m_controller->GetName()), qPrintable(m_profile), mode,
+              mode >= 0 ? text(m_controller->GetModeName(unsigned(mode))) : "");
         m_taken = false;
         return true;
     }
@@ -260,15 +396,18 @@ bool OpenRGBDevice::restore()
         return true;
     }
     qInfo("[RocketLeagueRGB] giving %s back its own lighting (mode %d)",
-          m_controller->name.c_str(), m_savedMode);
-    if (m_savedColors.size() == m_controller->colors.size())
-        m_controller->colors = m_savedColors;
-    const auto& modes = m_controller->modes;
-    if (m_savedMode >= 0 && m_savedMode < int(modes.size())) {
-        m_controller->SetMode(m_savedMode);
-        if (modes[m_savedMode].flags & MODE_FLAG_HAS_PER_LED_COLOR)
+          text(m_controller->GetName()), m_savedMode);
+    if (m_savedColors.size() == m_controller->GetLEDCount())
+        for (unsigned int i = 0; i < m_savedColors.size(); i++)
+            m_controller->SetColor(i, m_savedColors[i]);
+    if (m_savedMode >= 0 && m_savedMode < int(m_controller->GetModeCount())) {
+        setMode(m_savedMode);
+        if (m_controller->GetModeFlags(unsigned(m_savedMode)) & MODE_FLAG_HAS_PER_LED_COLOR)
             m_controller->UpdateLEDs();
     }
+    for (unsigned int z = 0; z < m_savedZoneModes.size() && z < m_controller->GetZoneCount(); z++)
+        if (m_savedZoneModes[z] >= 0)
+            m_controller->SetZoneActiveMode(z, m_savedZoneModes[z]);
     m_taken = false;
     return true;
 }
@@ -279,17 +418,16 @@ bool OpenRGBDevice::restoreKernelColor()
 {
     if (m_kernelColor < 0)
         return false;
-    for (const mode& m : m_controller->modes)
-        if (!(m.flags & MODE_FLAG_HAS_PER_LED_COLOR))
+    for (unsigned int i = 0; i < m_controller->GetModeCount(); i++)
+        if (!(m_controller->GetModeFlags(i) & MODE_FLAG_HAS_PER_LED_COLOR))
             return false;  // it has lighting of its own to go back to
     const int mode = perLedMode();
     if (mode < 0)
         return false;
     qInfo("[RocketLeagueRGB] giving %s back the colour Linux gave it (%06lX)",
-          m_controller->name.c_str(), m_kernelColor);
-    for (RGBColor& c : m_controller->colors)
-        c = toOpenRGB(rl::Rgb(m_kernelColor));
-    m_controller->SetMode(mode);
+          text(m_controller->GetName()), m_kernelColor);
+    m_controller->SetAllColors(toOpenRGB(rl::Rgb(m_kernelColor)));
+    setMode(mode);
     m_controller->UpdateLEDs();
     return true;
 }
@@ -300,19 +438,20 @@ std::vector<rl::Rgb> OpenRGBDevice::colors() const
     std::vector<rl::Rgb> out;
     if (!m_controller)
         return out;
-    for (RGBColor c : m_controller->colors)
-        out.push_back(fromOpenRGB(c));
+    const unsigned int count = m_controller->GetLEDCount();
+    for (unsigned int i = 0; i < count; i++)
+        out.push_back(fromOpenRGB(m_controller->GetColor(i)));
     return out;
 }
 
-rl::DeviceInfo OpenRGBDevice::describe(RGBController* c)
+rl::DeviceInfo OpenRGBDevice::describe(RGBControllerInterface* c)
 {
     rl::DeviceInfo info;
     if (!c)
         return info;
-    info.name = QString::fromStdString(c->name);
-    info.location = QString::fromStdString(c->location);
-    switch (c->type) {
+    info.name = QString::fromStdString(c->GetName());
+    info.location = QString::fromStdString(c->GetLocation());
+    switch (c->GetDeviceType()) {
     case DEVICE_TYPE_KEYBOARD:
     case DEVICE_TYPE_KEYPAD:
     case DEVICE_TYPE_LAPTOP:
@@ -324,85 +463,74 @@ rl::DeviceInfo OpenRGBDevice::describe(RGBController* c)
     default:
         info.kind = rl::DeviceKind::Other;
     }
-    for (const led& l : c->leds)
-        info.ledNames << QString::fromStdString(l.name);
-    for (const zone& z : c->zones) {
+    for (unsigned int i = 0; i < c->GetLEDCount(); i++)
+        info.ledNames << QString::fromStdString(c->GetLEDName(i));
+    for (unsigned int z = 0; z < c->GetZoneCount(); z++) {
         rl::ZoneInfo zi;
-        zi.name = QString::fromStdString(z.name);
-        zi.type = z.type;
-        zi.start = int(z.start_idx);
-        zi.count = int(z.leds_count);
-        if (z.type == ZONE_TYPE_MATRIX && z.matrix_map && z.matrix_map->map) {
-            zi.matrixWidth = int(z.matrix_map->width);
-            zi.matrixHeight = int(z.matrix_map->height);
-            zi.matrix.assign(z.matrix_map->map,
-                             z.matrix_map->map + size_t(zi.matrixWidth) * zi.matrixHeight);
+        zi.name = QString::fromStdString(c->GetZoneName(z));
+        zi.type = int(c->GetZoneType(z));
+        zi.start = int(c->GetZoneStartIndex(z));
+        zi.count = int(c->GetZoneLEDsCount(z));
+        const unsigned int* map = c->GetZoneMatrixMapData(z);
+        const unsigned int width = c->GetZoneMatrixMapWidth(z);
+        const unsigned int height = c->GetZoneMatrixMapHeight(z);
+        if (zi.type == ZONE_TYPE_MATRIX && map && width && height) {
+            zi.matrixWidth = int(width);
+            zi.matrixHeight = int(height);
+            zi.matrix.assign(map, map + size_t(width) * height);
         }
         info.zones.push_back(zi);
     }
     return info;
 }
 
-QString OpenRGBDevice::name(RGBController* c)
+std::vector<RGBControllerInterface*> OpenRGBDevice::usable(OpenRGBPluginAPIInterface* api)
 {
-    return QString::fromStdString(c->name);
-}
-
-QString OpenRGBDevice::location(RGBController* c)
-{
-    return QString::fromStdString(c->location);
-}
-
-std::vector<RGBController*> OpenRGBDevice::usable(ResourceManagerInterface* resources)
-{
-    std::vector<RGBController*> found;
-    if (!resources)
+    std::vector<RGBControllerInterface*> found;
+    if (!api)
         return found;
-    for (RGBController* c : resources->GetRGBControllers()) {
+    for (RGBControllerInterface* c : api->GetRGBControllers()) {
+        if (!c || c->GetHidden() || c->GetLEDCount() == 0)
+            continue;
         bool perLed = false;
-        for (const mode& m : c->modes)
-            perLed = perLed || ((m.flags & MODE_FLAG_HAS_PER_LED_COLOR) &&
-                                m.color_mode == MODE_COLORS_PER_LED);
-        if (!perLed || c->colors.empty())
+        for (unsigned int i = 0; i < c->GetModeCount(); i++)
+            perLed = perLed || ((c->GetModeFlags(i) & MODE_FLAG_HAS_PER_LED_COLOR) &&
+                                c->GetModeColorMode(i) == MODE_COLORS_PER_LED);
+        if (!perLed)
             continue;
         bool twice = false;
-        for (RGBController* other : found)
-            twice = twice || (other->name == c->name && other->location == c->location);
+        for (RGBControllerInterface* other : found)
+            twice = twice ||
+                    (other->GetName() == c->GetName() && other->GetLocation() == c->GetLocation());
         if (!twice)
             found.push_back(c);
     }
     return found;
 }
 
-QStringList OpenRGBDevice::profilesWith(ResourceManagerInterface* resources,
-                                        RGBController* controller)
+QStringList OpenRGBDevice::profilesWith(const QString& profilesDir, RGBControllerInterface* c,
+                                        const std::vector<RGBControllerInterface*>& all)
 {
     QStringList found;
-    ProfileManager* profiles = resources ? resources->GetProfileManager() : nullptr;
-    if (!profiles || !controller)
+    if (!c)
         return found;
-    for (const std::string& name : profiles->profile_list) {
-        bool has = false;
-        for (RGBController* c : profiles->LoadProfileToList(name, false)) {
-            has = has || (c->name == controller->name && c->type == controller->type);
-            delete c;
-        }
-        if (has)
-            found << QString::fromStdString(name);
-    }
+    for (const Profile& p : readProfiles(profilesDir))
+        if (!entryFor(p.controllers, c, twinIndex(c, all)).isEmpty())
+            found << p.name;
+    found.sort();
     return found;
 }
 
-QString OpenRGBDevice::startProfile(ResourceManagerInterface* resources)
+QString OpenRGBDevice::startProfile(OpenRGBPluginAPIInterface* api)
 {
-    SettingsManager* settings = resources ? resources->GetSettingsManager() : nullptr;
-    if (!settings)
+    if (!api)
         return {};
-    const json start = settings->GetSettings("AutoStart");
-    if (!start.is_object() || !start.contains("setprofile") || !start.contains("profile"))
+    const nlohmann::json settings = api->GetSettings("ProfileManager");
+    if (!settings.is_object() || !settings.contains("open_profile"))
         return {};
-    if (!start["setprofile"].is_boolean() || !start["setprofile"].get<bool>() ||
-        !start["profile"].is_string())
+    const nlohmann::json& open = settings["open_profile"];
+    if (!open.is_object() || !open.contains("enabled") || !open.contains("name") ||
+        !open["enabled"].is_boolean() || !open["enabled"].get<bool>() || !open["name"].is_string())
         return {};
-    return QString::fromStdString(start["profile"].get<std::string>());
+    return QString::fromStdString(open["name"].get<std::string>());
 }

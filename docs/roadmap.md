@@ -24,7 +24,7 @@ Ideas and help are welcome: please open an issue.
 ## Next
 
 - [ ] Release builds for Linux; packages (AUR, Fedora COPR)
-- [ ] Windows (same code, untested)
+- [ ] Windows: a build runs on GitHub; not yet tried on a real PC
 - [ ] Keep writes to devices low; find out whether colour changes wear a
       device's memory
 

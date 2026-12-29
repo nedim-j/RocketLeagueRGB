@@ -1,0 +1,8 @@
+{
+    "OpenRGBPluginAPIVersion": 5,
+    "Id": "RocketLeagueRGB",
+    "Name": "Rocket League",
+    "VersionStr": "@PROJECT_VERSION@",
+    "Commit": "",
+    "Url": "https://github.com/nedim-j/RocketLeagueRGB"
+}

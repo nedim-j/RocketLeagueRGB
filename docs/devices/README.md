@@ -11,8 +11,8 @@ If your device works, or doesn't, please
 
 | Device | Type | USB ID | Status | Notes |
 |---|---|---|---|---|
-| CHERRY MX BOARD 3.0S FL RGB | Keyboard | `046a:0079` | Tested in real matches, OpenRGB 1.0rc2 | [notes](cherry-mx-board-3.0s.md) |
-| Sony DualShock 4 | Game controller | `054c:09cc` | Works in real matches, OpenRGB 1.0rc2 | [notes](sony-dualshock-4.md) |
+| CHERRY MX BOARD 3.0S FL RGB | Keyboard | `046a:0079` | Tested in real matches, OpenRGB 1.0rc2 and 1.1 | [notes](cherry-mx-board-3.0s.md) |
+| Sony DualShock 4 | Game controller | `054c:09cc` | Works in real matches, OpenRGB 1.0rc2 and 1.1 | [notes](sony-dualshock-4.md) |
 
 ## What a device needs
 

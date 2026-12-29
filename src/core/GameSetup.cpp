@@ -4,7 +4,15 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
+
+#ifdef Q_OS_WIN
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <tlhelp32.h>
+#endif
 
 namespace rl::game {
 
@@ -13,11 +21,13 @@ const char* const PREFIX_FILE =
     "steamapps/compatdata/252950/pfx/drive_c/users/steamuser/Documents/"
     "My Games/Rocket League/TAGame/Config/TAStatsAPI.ini";
 const char* const INSTALL_FILE = "steamapps/common/rocketleague/TAGame/Config/DefaultStatsAPI.ini";
+const char* const USER_FILE = "My Games/Rocket League/TAGame/Config/TAStatsAPI.ini";
+const char* const GAME_EXE = "RocketLeague.exe";
 
 namespace {
 
-const char* const STEAM_ROOTS[] = {".local/share/Steam", ".steam/steam",
-                                   ".var/app/com.valvesoftware.Steam/.local/share/Steam"};
+const char* const HOME_STEAM_ROOTS[] = {".local/share/Steam", ".steam/steam",
+                                        ".var/app/com.valvesoftware.Steam/.local/share/Steam"};
 
 const QRegularExpression& rateLine()
 {
@@ -44,17 +54,33 @@ bool writeFile(const QString& path, const QByteArray& data)
 
 }  // namespace
 
-QStringList steamLibraries(const QString& home)
+QStringList steamRoots(const QString& home)
+{
+    QStringList roots;
+#ifdef Q_OS_WIN
+    Q_UNUSED(home);
+    const QSettings steam("HKEY_CURRENT_USER\\Software\\Valve\\Steam", QSettings::NativeFormat);
+    const QString path = steam.value("SteamPath").toString();
+    if (!path.isEmpty())
+        roots << QDir::fromNativeSeparators(path);
+    roots << "C:/Program Files (x86)/Steam" << "C:/Program Files/Steam";
+#else
+    for (const char* root : HOME_STEAM_ROOTS)
+        roots << QDir(home).filePath(root);
+#endif
+    return roots;
+}
+
+QStringList steamLibraries(const QStringList& roots)
 {
     QStringList libraries;
     static const QRegularExpression pathLine(R"re("path"\s+"([^"]+)")re");
-    for (const char* root : STEAM_ROOTS) {
-        const QString base = QDir(home).filePath(root);
+    for (const QString& base : roots) {
         QByteArray vdf;
         if (readFile(base + "/steamapps/libraryfolders.vdf", &vdf)) {
             auto it = pathLine.globalMatch(QString::fromUtf8(vdf));
             while (it.hasNext())
-                libraries << it.next().captured(1).replace("\\\\", "\\");
+                libraries << QDir::fromNativeSeparators(it.next().captured(1).replace("\\\\", "\\"));
         }
         libraries << base;
     }
@@ -72,37 +98,65 @@ QStringList steamLibraries(const QString& home)
     return unique;
 }
 
-QString findSettings(const QString& home)
+QString findSettings(const QStringList& roots, const QString& documents, const QStringList& installs)
 {
-    for (const QString& library : steamLibraries(home))
+    // The user's copy in Documents is what the game reads on Windows.
+    if (!documents.isEmpty() && QFileInfo::exists(QDir(documents).filePath(USER_FILE)))
+        return QDir(documents).filePath(USER_FILE);
+    for (const QString& library : steamLibraries(roots))
         for (const char* name : {PREFIX_FILE, INSTALL_FILE})
             if (QFileInfo::exists(QDir(library).filePath(name)))
                 return QDir(library).filePath(name);
-#ifdef Q_OS_WIN
-    const QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    const QString user = documents + "/My Games/Rocket League/TAGame/Config/TAStatsAPI.ini";
-    if (QFileInfo::exists(user))
-        return user;
-#endif
+    for (const QString& install : installs) {
+        const QString file = QDir(install).filePath("TAGame/Config/DefaultStatsAPI.ini");
+        if (QFileInfo::exists(file))
+            return file;
+    }
     return QString();
 }
 
-bool running(const QString& proc)
+QString findSettings()
 {
-#ifdef Q_OS_LINUX
+#ifdef Q_OS_WIN
+    return findSettings(steamRoots(QString()),
+                        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+                        {"C:/Program Files/Epic Games/rocketleague"});
+#else
+    return findSettings(steamRoots(QDir::homePath()));
+#endif
+}
+
+bool running(const QString& proc, const QString& exe)
+{
+#if defined(Q_OS_WIN)
+    Q_UNUSED(proc);
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return false;
+    PROCESSENTRY32W entry;
+    entry.dwSize = sizeof(entry);
+    bool found = false;
+    for (BOOL more = Process32FirstW(snapshot, &entry); more && !found;
+         more = Process32NextW(snapshot, &entry))
+        found = QString::fromWCharArray(entry.szExeFile).compare(exe, Qt::CaseInsensitive) == 0;
+    CloseHandle(snapshot);
+    return found;
+#elif defined(Q_OS_LINUX)
     const QDir dir(proc);
+    const QByteArray name = exe.toUtf8();
     for (const QString& pid : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         if (pid.isEmpty() || !pid[0].isDigit())
             continue;
         QByteArray cmdline;
-        if (readFile(dir.filePath(pid + "/cmdline"), &cmdline) &&
-            cmdline.contains("RocketLeague.exe"))
+        if (readFile(dir.filePath(pid + "/cmdline"), &cmdline) && cmdline.contains(name))
             return true;
     }
+    return false;
 #else
     Q_UNUSED(proc);
-#endif
+    Q_UNUSED(exe);
     return false;
+#endif
 }
 
 Result enable(const QString& path, int rate)

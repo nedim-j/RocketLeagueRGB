@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QUuid>
 #include <QtTest>
 
 using namespace rl;
@@ -68,9 +69,44 @@ private Q_SLOTS:
         for (bool prefix : {true, false}) {
             QTemporaryDir home;
             const QString expected = makeSteam(home.path(), prefix);
-            QCOMPARE(game::findSettings(home.path()), expected);
-            QCOMPARE(game::findSettings(home.path() + "/nobody"), QString());
+            QCOMPARE(game::findSettings({home.path() + "/.local/share/Steam"}), expected);
+            QCOMPARE(game::findSettings({home.path() + "/nobody"}), QString());
         }
+    }
+
+    void findsTheUsersCopyInDocuments()
+    {
+        QTemporaryDir home;
+        makeSteam(home.path());
+        const QString documents = home.path() + "/Documents";
+        const QString user = documents + "/" + game::USER_FILE;
+        write(user, INI);
+        QCOMPARE(game::findSettings({home.path() + "/.local/share/Steam"}, documents), user);
+    }
+
+    void findsOtherInstalls()
+    {
+        QTemporaryDir home;
+        const QString install = home.path() + "/Epic Games/rocketleague";
+        write(install + "/TAGame/Config/DefaultStatsAPI.ini", INI);
+        QCOMPARE(game::findSettings({}, home.path() + "/Documents", {install}),
+                 install + "/TAGame/Config/DefaultStatsAPI.ini");
+    }
+
+    void readsWindowsLibraryPaths()
+    {
+        // Steam on Windows writes "C:\\Games\\Steam" with doubled backslashes.
+        QTemporaryDir home;
+        const QString root = home.path() + "/Steam";
+        const QString other = home.path() + "/Games/Steam";
+        QDir().mkpath(other);
+        QString escaped = QDir::toNativeSeparators(other);
+        escaped.replace("\\", "\\\\");
+        write(root + "/steamapps/libraryfolders.vdf",
+              QString("\"libraryfolders\"\n{\n \"0\" { \"path\" \"%1\" }\n}\n").arg(escaped).toUtf8());
+        const QStringList libraries = game::steamLibraries({root});
+        QCOMPARE(libraries.size(), 2);
+        QCOMPARE(QFileInfo(libraries[0]).canonicalFilePath(), QFileInfo(other).canonicalFilePath());
     }
 
     void enableKeepsBackupAndLineEndings()
@@ -103,6 +139,15 @@ private Q_SLOTS:
         QCOMPARE(read(path), INI);
     }
 
+    void findsRunningPrograms()
+    {
+        // This test's own program is running, on any system.
+        const QString self = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
+        QVERIFY(game::running("/proc", self));
+        QVERIFY(!game::running("/proc", QUuid::createUuid().toString(QUuid::WithoutBraces) + ".exe"));
+    }
+
+#ifdef Q_OS_LINUX
     void findsTheRunningGame()
     {
         QTemporaryDir proc;
@@ -111,6 +156,7 @@ private Q_SLOTS:
         write(proc.path() + "/4242/cmdline", QByteArray("Z:\\RocketLeague.exe\0-x\0", 23));
         QVERIFY(game::running(proc.path()));
     }
+#endif
 
     void settingsDefaultsAndRoundTrip()
     {

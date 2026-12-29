@@ -4,6 +4,23 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Needs OpenRGB 1.1 (plugin API 5) and Qt 6. For OpenRGB 1.0, use 0.2.0.
+- Log lines go to OpenRGB's own log too.
+- After a match, the device's part of an OpenRGB profile is read from the
+  profile file.
+- A changed mode is sent again shortly after, as OpenRGB can drop a request
+  made while it is still sending. This replaces OpenRGB's reset flag, which
+  plugins can no longer set.
+
+### Added
+
+- Finds the game's settings file and the running game on Windows (not tried
+  yet). A build for Windows runs on GitHub.
+
 ## [0.2.0] - 2026-12-28
 
 RocketLeagueRGB is now an OpenRGB plugin. The Python version (0.1.0) is no
@@ -61,5 +78,6 @@ longer part of this project.
 - `--dry-run`, `--record` and `--replay` for trying effects without the game.
 - systemd user service and udev rule.
 
-[Unreleased]: https://github.com/nedim-j/RocketLeagueRGB/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/nedim-j/RocketLeagueRGB/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/nedim-j/RocketLeagueRGB/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/nedim-j/RocketLeagueRGB/releases/tag/v0.1.0

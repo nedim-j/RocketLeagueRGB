@@ -4,7 +4,7 @@
 |---|---|
 | Type | Game controller, one light (the light bar) |
 | USB ID | `054c:09cc` (second model, CUH-ZCT2) |
-| Tried with | OpenRGB 1.0rc2 (Fedora 44), over USB |
+| Tried with | OpenRGB 1.0rc2 and 1.1 (Fedora 44), over USB |
 | Status | Works in real matches over USB |
 
 ## In OpenRGB

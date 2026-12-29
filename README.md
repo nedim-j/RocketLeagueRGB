@@ -45,7 +45,14 @@ Every effect has an on/off switch, colour pickers and a Preview button. Under
 ## Requirements
 
 - Linux
-- OpenRGB 1.0 (plugin API 4), with a device it can set light by light
+- OpenRGB 1.1 (plugin API 5), with a device it can set light by light. For
+  OpenRGB 1.0rc2 (plugin API 4, such as Fedora's `openrgb-1.0~rc2` package),
+  use release 0.2.0.
+- Keep OpenRGB up to date. The plugin is made for the newest OpenRGB release.
+  Distribution repositories, Fedora's for example, often still have an older
+  version. Take OpenRGB from [openrgb.org](https://openrgb.org/releases.html)
+  (the project's own packages and AppImage), or build it from its source (see
+  [Build OpenRGB yourself](#build-openrgb-yourself)).
 - Rocket League on Steam (Proton). Other launchers work, but you switch the
   Stats API on yourself (see [Known limits](#known-limits)).
 
@@ -56,10 +63,9 @@ and on several at once: a keyboard and a game controller's light bar, for
 example. Keyboards and game controllers are used by default; other devices
 once you tick them under Setup → Devices.
 
-OpenRGB looks for devices when it starts. A device plugged in later (a game
-controller, for example) doesn't show up in OpenRGB or in the plugin until
-you press "Rescan Devices" in OpenRGB. The plugin picks it up as soon as the
-rescan is done.
+If a device you plug in later (a game controller, for example) doesn't show
+up in OpenRGB or in the plugin, press "Rescan Devices" in OpenRGB. The plugin
+picks it up as soon as the rescan is done.
 
 Effects adapt to each device. On keyboards, the boost bar and the score use
 keys, found by their names in OpenRGB. On devices without keys, the boost
@@ -77,17 +83,17 @@ Which devices have been tried, and what's known about each:
 
 ## Build
 
-You need CMake, a C++17 compiler, Qt 5 (the same as your OpenRGB) and OpenRGB's
+You need CMake, a C++17 compiler, Qt 6 (the same as your OpenRGB) and OpenRGB's
 source code at the version you run. On Fedora:
 
 ```sh
-sudo dnf install cmake gcc-c++ qt5-qtbase-devel
+sudo dnf install cmake gcc-c++ qt6-qtbase-devel
 ```
 
-On Debian or Ubuntu: `sudo apt install cmake g++ qtbase5-dev`.
+On Debian or Ubuntu: `sudo apt install cmake g++ qt6-base-dev libgl-dev`.
 
-Get OpenRGB's source and build. The default matches Fedora's `openrgb-1.0~rc2`
-package; pass another commit if your OpenRGB is a different build:
+Get OpenRGB's source and build. The default is the OpenRGB 1.1 release; pass
+another commit if your OpenRGB is a different build:
 
 ```sh
 scripts/get-openrgb.sh
@@ -95,8 +101,30 @@ cmake -B build -DOPENRGB_DIR="$PWD/third_party/OpenRGB" -DCMAKE_BUILD_TYPE=Relea
 cmake --build build
 ```
 
-The plugin uses OpenRGB's classes directly. Built against another OpenRGB
-version, it can crash OpenRGB.
+The plugin is tied to OpenRGB's plugin interface. Built against another
+OpenRGB version, it may not load, or it can crash OpenRGB. When you update
+OpenRGB, update the plugin too.
+
+### Build OpenRGB yourself
+
+If your distribution's OpenRGB is too old, build the release from OpenRGB's
+own repository. On Fedora, first remove the old package
+(`sudo dnf remove openrgb openrgb-udev-rules`), then:
+
+```sh
+sudo dnf install gcc-c++ make qt6-qtbase-devel qt6-linguist hidapi-devel libusb1-devel mbedtls-devel
+git clone --depth 1 --branch release_1.1 https://codeberg.org/OpenRGB/OpenRGB.git
+cd OpenRGB && mkdir build && cd build
+qmake6 ../OpenRGB.pro PREFIX=/usr/local
+make -j"$(nproc)"
+sudo make install
+sudo /usr/local/bin/openrgb --generate-udev-rules /etc/udev/rules.d/60-openrgb.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+To remove it again, run `sudo make uninstall` in the same folder.
+Your OpenRGB settings and profiles stay; OpenRGB 1.1 converts old profiles
+the first time it starts.
 
 ## Install
 
@@ -108,6 +136,21 @@ Or use OpenRGB's Settings → Plugins → "Install Plugin" with
 `build/libRocketLeagueRGB.so`. Then restart OpenRGB.
 
 Run only one OpenRGB: the window. If you also run `openrgb --server`, stop it.
+
+## If something doesn't work
+
+- **No "Rocket League" tab:** your OpenRGB is probably older or newer than the
+  plugin. Check its version with `openrgb --version` (or "About OpenRGB"),
+  update OpenRGB (see [Requirements](#requirements)), and use the plugin built
+  for that version.
+- **A device is missing:** press "Rescan Devices" in OpenRGB. If it still
+  doesn't show up in OpenRGB itself, update OpenRGB: newer releases support
+  more devices.
+- **A device acts strangely:** update OpenRGB first, then see
+  [docs/devices](docs/devices/README.md).
+- **Logs:** OpenRGB's log files are in `~/.config/OpenRGB/logs`. The plugin's
+  lines start with `[RocketLeagueRGB]`. Please add them when you
+  [open an issue](https://github.com/nedim-j/RocketLeagueRGB/issues/new/choose).
 
 ## Setup
 
@@ -224,8 +267,7 @@ used.
 
 ## Known limits
 
-- Linux first. The code is plain Qt and should build on Windows, but that's
-  untested. On Windows, "Set up" only looks in Documents\My Games.
+- Linux first. Windows is untested.
 - "Set up" finds Steam installs. For other launchers, edit `TAStatsAPI.ini`
   yourself: set `PacketSendRate` above 0.
 - Some devices have their own quirks in OpenRGB; see

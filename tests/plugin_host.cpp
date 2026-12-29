@@ -2,21 +2,24 @@
 // game, and checks what it does to the keyboard. Also saves pictures of the tab.
 //
 //   plugin_host <plugin .so> <output directory for pictures>
+#include "LogManager.h"
 #include "OpenRGBPluginInterface.h"
 #include "RGBController.h"
-#include "ResourceManagerInterface.h"
+#include "ResourceManagerCallback.h"
+#include "StringUtils.h"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMenu>
 #include <QPluginLoader>
 #include <QPushButton>
 #include <QRadioButton>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -24,6 +27,21 @@
 #include <QtTest>
 #include <atomic>
 #include <cstdio>
+
+// OpenRGB's device class logs through LogManager and trims names with
+// StringUtils. Small stand-ins keep the rest of OpenRGB out of the test.
+LogManager* LogManager::get()
+{
+    alignas(LogManager) static unsigned char storage[sizeof(LogManager)];
+    return reinterpret_cast<LogManager*>(storage);
+}
+void LogManager::LogEntry(const char*, int, unsigned int, const char*, ...) {}
+const std::string StringUtils::remove_null_terminating_chars(std::string input)
+{
+    while (!input.empty() && input.back() == '\0')
+        input.pop_back();
+    return input;
+}
 
 namespace {
 
@@ -45,13 +63,16 @@ unsigned cherryMap[6][21] = {
     {5, 11, 17, NA, NA, NA, 41, NA, NA, NA, 65, 71, 77, 83, 89, 95, 101, 113, NA, 119, 124},
 };
 
+const unsigned CUSTOM_FLAGS = MODE_FLAG_HAS_PER_LED_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+const unsigned WAVE_FLAGS = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR;
+
 // Behaves like OpenRGB's Cherry driver, without a keyboard.
 class FakeCherry : public RGBController {
 public:
     std::atomic<int> ledWrites{0};
     std::atomic<int> modeWrites{0};
 
-    FakeCherry()
+    explicit FakeCherry(int startMode = 1)
     {
         name = "Cherry Keyboard MX BOARD 3.0S FL RGB";
         vendor = "Cherry";
@@ -59,46 +80,40 @@ public:
         location = "HID: /dev/hidraw9";
         mode custom;
         custom.name = "Custom";
-        custom.flags = MODE_FLAG_HAS_PER_LED_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+        custom.flags = CUSTOM_FLAGS;
         custom.color_mode = MODE_COLORS_PER_LED;
         modes.push_back(custom);
         mode wave;
         wave.name = "Wave";
-        wave.flags = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR;
+        wave.flags = WAVE_FLAGS;
         wave.color_mode = MODE_COLORS_MODE_SPECIFIC;
         wave.colors.resize(1);
         modes.push_back(wave);
-        active_mode = 1;  // the user's own lighting: a wave
-        SetupZones();
-    }
-    ~FakeCherry() override { zones[0].matrix_map = nullptr; }
-
-    void SetupZones() override
-    {
+        active_mode = startMode;  // 1: the user's own lighting, a wave
         zone z;
         z.name = "Keyboard";
         z.type = ZONE_TYPE_MATRIX;
         z.leds_min = z.leds_max = z.leds_count = 126;
-        z.matrix_map = &m_map;
-        m_map.height = 6;
-        m_map.width = 21;
-        m_map.map = &cherryMap[0][0];
+        z.matrix_map.Set(6, 21, &cherryMap[0][0]);
         zones.push_back(z);
-        for (int i = 0; i < 126; i++)
-            leds.push_back({"Keyboard LED " + std::to_string(i), unsigned(i)});
+        for (int i = 0; i < 126; i++) {
+            led l;
+            l.name = "Keyboard LED " + std::to_string(i);
+            l.value = unsigned(i);
+            leds.push_back(l);
+        }
         SetupColors();
         for (RGBColor& c : colors)
             c = ToRGBColor(10, 20, 30);
     }
-    void ResizeZone(int, int) override {}
+    ~FakeCherry() override { Shutdown(); }
+
+protected:
     void DeviceUpdateLEDs() override { ledWrites++; }
-    void UpdateZoneLEDs(int) override { DeviceUpdateLEDs(); }
-    void UpdateSingleLED(int) override { DeviceUpdateLEDs(); }
+    void DeviceUpdateZoneLEDs(int) override { ledWrites++; }
+    void DeviceUpdateSingleLED(int) override { ledWrites++; }
     void DeviceUpdateMode() override { modeWrites++; }
     void DeviceSaveMode() override {}
-
-private:
-    matrix_map_type m_map{};
 };
 
 // A device with a few lights and only a per-LED mode, like a game
@@ -122,95 +137,138 @@ public:
         z.type = ZONE_TYPE_SINGLE;
         z.leds_min = z.leds_max = z.leds_count = unsigned(count);
         zones.push_back(z);
-        for (int i = 0; i < count; i++)
-            leds.push_back({"Light " + std::to_string(i), unsigned(i)});
+        for (int i = 0; i < count; i++) {
+            led l;
+            l.name = "Light " + std::to_string(i);
+            l.value = unsigned(i);
+            leds.push_back(l);
+        }
         SetupColors();
     }
-    void SetupZones() override {}
-    void ResizeZone(int, int) override {}
+    ~FakeLights() override { Shutdown(); }
+
+protected:
     void DeviceUpdateLEDs() override { ledWrites++; }
-    void UpdateZoneLEDs(int) override { DeviceUpdateLEDs(); }
-    void UpdateSingleLED(int) override { DeviceUpdateLEDs(); }
+    void DeviceUpdateZoneLEDs(int) override { ledWrites++; }
+    void DeviceUpdateSingleLED(int) override { ledWrites++; }
     void DeviceUpdateMode() override {}
     void DeviceSaveMode() override {}
 };
 
-class FakeResources : public ResourceManagerInterface {
+// What OpenRGB 1.1 hands a plugin. Only the parts the plugin uses do anything.
+class FakeAPI : public OpenRGBPluginAPIInterface {
 public:
-    std::vector<RGBController*> controllers;
-    std::vector<std::pair<DeviceListChangeCallback, void*>> listCallbacks;
-    std::vector<std::pair<DetectionStartCallback, void*>> startCallbacks;
-    std::vector<std::pair<DetectionEndCallback, void*>> endCallbacks;
+    std::vector<RGBControllerInterface*> controllers;
     unsigned int percent = 100;
     filesystem::path config;
-    std::vector<i2c_smbus_interface*> busses;
-    std::vector<NetworkClient*> clients;
+    nlohmann::json profileSettings = nlohmann::json::object();
+    std::atomic<int> logLines{0};
+    OpenRGBPluginInterface* plugin = nullptr;
 
-    std::vector<i2c_smbus_interface*>& GetI2CBusses() override { return busses; }
-    void RegisterRGBController(RGBController*) override {}
-    void UnregisterRGBController(RGBController*) override {}
-    void RegisterDeviceListChangeCallback(DeviceListChangeCallback cb, void* arg) override
+    void LogEntry(const char*, int, unsigned int, const char* fmt, ...) override
     {
-        listCallbacks.emplace_back(cb, arg);
+        if (std::string(fmt) == "%s")
+            logLines++;
     }
-    void RegisterDetectionProgressCallback(DetectionProgressCallback, void*) override {}
-    void RegisterDetectionStartCallback(DetectionStartCallback cb, void* arg) override
-    {
-        startCallbacks.emplace_back(cb, arg);
-    }
-    void RegisterDetectionEndCallback(DetectionEndCallback cb, void* arg) override
-    {
-        endCallbacks.emplace_back(cb, arg);
-    }
-    void RegisterI2CBusListChangeCallback(I2CBusListChangeCallback, void*) override {}
-    void UnregisterDeviceListChangeCallback(DeviceListChangeCallback cb, void* arg) override
-    {
-        listCallbacks.erase(std::remove(listCallbacks.begin(), listCallbacks.end(),
-                                        std::make_pair(cb, arg)),
-                            listCallbacks.end());
-    }
-    void UnregisterDetectionProgressCallback(DetectionProgressCallback, void*) override {}
-    void UnregisterDetectionStartCallback(DetectionStartCallback cb, void* arg) override
-    {
-        startCallbacks.erase(std::remove(startCallbacks.begin(), startCallbacks.end(),
-                                         std::make_pair(cb, arg)),
-                             startCallbacks.end());
-    }
-    void UnregisterDetectionEndCallback(DetectionEndCallback cb, void* arg) override
-    {
-        endCallbacks.erase(std::remove(endCallbacks.begin(), endCallbacks.end(),
-                                       std::make_pair(cb, arg)),
-                           endCallbacks.end());
-    }
-    void UnregisterI2CBusListChangeCallback(I2CBusListChangeCallback, void*) override {}
-    std::vector<RGBController*>& GetRGBControllers() override { return controllers; }
-    unsigned int GetDetectionPercent() override { return percent; }
+    RGBControllerInterface* CreateVirtualRGBController(RGBController_Setup*) override { return nullptr; }
+    void DeleteVirtualRGBController(RGBControllerInterface*) override {}
+    void RegisterVirtualRGBController(RGBControllerInterface*) override {}
+    void RegisterVirtualRGBControllerInThread(RGBControllerInterface*) override {}
+    void UnregisterVirtualRGBController(RGBControllerInterface*) override {}
+    void UpdateVirtualRGBController(RGBControllerInterface*, RGBController_Setup*) override {}
+    void UnregisterVirtualRGBControllerInThread(RGBControllerInterface*) override {}
+    void ClearActiveProfile() override {}
+    std::vector<std::string> GetProfileList() override { return {}; }
+    bool LoadProfile(std::string) override { return false; }
+    bool SaveProfileFromPlugin(std::string, std::string, nlohmann::json) override { return false; }
     filesystem::path GetConfigurationDirectory() override { return config; }
-    std::vector<NetworkClient*>& GetClients() override { return clients; }
-    NetworkServer* GetServer() override { return nullptr; }
-    ProfileManager* GetProfileManager() override { return nullptr; }
-    SettingsManager* GetSettingsManager() override { return nullptr; }
-    void UpdateDeviceList() override
+    bool GetDetectionEnabled() override { return true; }
+    unsigned int GetDetectionPercent() override { return percent; }
+    std::string GetDetectionString() override { return {}; }
+    void RescanDevices() override {}
+    void WaitForDetection() override {}
+    std::vector<RGBControllerInterface*> GetRGBControllers() override { return controllers; }
+    nlohmann::json GetDeviceDescriptionJSON(RGBControllerInterface*) override { return {}; }
+    nlohmann::json GetLEDDescriptionJSON(led) override { return {}; }
+    nlohmann::json GetMatrixMapDescriptionJSON(matrix_map_type) override { return {}; }
+    nlohmann::json GetModeDescriptionJSON(mode) override { return {}; }
+    nlohmann::json GetSegmentDescriptionJSON(segment) override { return {}; }
+    nlohmann::json GetZoneDescriptionJSON(zone) override { return {}; }
+    RGBControllerInterface* SetDeviceDescriptionJSON(nlohmann::json) override { return nullptr; }
+    led SetLEDDescriptionJSON(nlohmann::json) override { return {}; }
+    matrix_map_type SetMatrixMapDescriptionJSON(nlohmann::json) override { return {}; }
+    mode SetModeDescriptionJSON(nlohmann::json) override { return {}; }
+    segment SetSegmentDescriptionJSON(nlohmann::json) override { return {}; }
+    zone SetZoneDescriptionJSON(nlohmann::json) override { return {}; }
+    bool CompareControllers(RGBControllerInterface*, RGBControllerInterface*) override { return false; }
+    std::string DeviceTypeToString(device_type) override { return {}; }
+    bool SetModeValuesFromMode(mode&, mode&) override { return false; }
+    nlohmann::json GetSettings(std::string key) override
     {
-        for (auto& [cb, arg] : listCallbacks)
-            cb(arg);
+        return key == "ProfileManager" ? profileSettings : nlohmann::json::object();
     }
-    void WaitForDeviceDetection() override {}
-    void Rescan(std::vector<RGBController*> next)
-    {
-        for (auto& [cb, arg] : startCallbacks)
-            cb(arg);
-        controllers = std::move(next);
-        UpdateDeviceList();
-        EndDetection();
-    }
+    void SaveSettings() override {}
+    void SetSettings(std::string, nlohmann::json) override {}
+
     void EndDetection()
     {
         percent = 100;
-        for (auto& [cb, arg] : endCallbacks)
-            cb(arg);
+        plugin->ResourceManagerUpdated(RESOURCEMANAGER_UPDATE_REASON_DETECTION_COMPLETE);
+    }
+    // Like OpenRGB: the list is emptied and announced before the old devices
+    // are deleted, then the new ones come.
+    void Rescan(std::vector<RGBControllerInterface*> next)
+    {
+        percent = 0;
+        plugin->ResourceManagerUpdated(RESOURCEMANAGER_UPDATE_REASON_DETECTION_STARTED);
+        std::vector<RGBControllerInterface*> old = std::move(controllers);
+        controllers.clear();
+        plugin->ResourceManagerUpdated(RESOURCEMANAGER_UPDATE_REASON_DEVICE_LIST_UPDATED);
+        for (RGBControllerInterface* c : old)
+            delete static_cast<RGBController*>(c);
+        controllers = std::move(next);
+        plugin->ResourceManagerUpdated(RESOURCEMANAGER_UPDATE_REASON_DEVICE_LIST_UPDATED);
+        EndDetection();
     }
 };
+
+// An OpenRGB profile with the keyboard in its wave, in a dim colour.
+void writeProfile(const QString& dir)
+{
+    auto modeJson = [](const char* name, unsigned flags, unsigned colorMode, QJsonArray colors) {
+        return QJsonObject{{"name", name},        {"flags", double(flags)},
+                           {"speed_min", 0},      {"speed_max", 0},
+                           {"brightness_min", 0}, {"brightness_max", 0},
+                           {"colors_min", 0},     {"colors_max", 0},
+                           {"speed", 0},          {"brightness", 0},
+                           {"direction", 0},      {"color_mode", double(colorMode)},
+                           {"colors", colors}};
+    };
+    QJsonArray colors;
+    for (int i = 0; i < 126; i++)
+        colors.append(double(ToRGBColor(1, 2, 3)));
+    const QJsonObject keyboard{
+        {"name", "Cherry Keyboard MX BOARD 3.0S FL RGB"},
+        {"description", ""},
+        {"version", ""},
+        {"serial", ""},
+        {"location", "HID: /dev/hidraw3"},  // another number than now: still the same keyboard
+        {"type", double(DEVICE_TYPE_KEYBOARD)},
+        {"flags", 0},
+        {"active_mode", 1},
+        {"colors", colors},
+        {"modes", QJsonArray{modeJson("Custom", CUSTOM_FLAGS, MODE_COLORS_PER_LED, {}),
+                             modeJson("Wave", WAVE_FLAGS, MODE_COLORS_MODE_SPECIFIC,
+                                      {double(ToRGBColor(0, 0, 255))})}},
+        {"zones", QJsonArray{QJsonObject{{"name", "Keyboard"}, {"modes", QJsonArray{}}}}},
+    };
+    QDir().mkpath(dir);
+    QFile f(dir + "/Evening.json");
+    check(f.open(QIODevice::WriteOnly), "profile written");
+    f.write(QJsonDocument(QJsonObject{{"profile_name", "Evening"},
+                                      {"controllers", QJsonArray{keyboard}}})
+                .toJson());
+}
 
 QByteArray frame(const QByteArray& payload)
 {
@@ -233,7 +291,8 @@ public:
     explicit FakeGame(const QString& recording)
     {
         QFile f(recording);
-        f.open(QIODevice::ReadOnly);
+        if (!f.open(QIODevice::ReadOnly))
+            return;
         for (const QByteArray& line : f.readAll().split('\n'))
             if (!line.trimmed().isEmpty())
                 m_lines << line;
@@ -318,22 +377,32 @@ int main(int argc, char** argv)
 
     QDir().mkpath(config.path() + "/plugins/settings");
     QFile settings(config.path() + "/plugins/settings/RocketLeagueRGB.json");
-    settings.open(QIODevice::WriteOnly);
+    check(settings.open(QIODevice::WriteOnly), "settings written");
     settings.write(QString(R"({"player": {"primary_id": "Steam|76561190000000001|0"},
                                "game": {"web_port": %1, "tcp_port": 0}})")
                        .arg(game.serverPort())
                        .toUtf8());
     settings.close();
 
-    FakeResources resources;
-    resources.config = config.path().toStdString();
+    writeProfile(config.path() + "/profiles");
+
+    FakeAPI api;
+    api.config = config.path().toStdString();
+    api.profileSettings = {{"open_profile", {{"enabled", true}, {"name", "Evening"}}}};
     auto* keyboard = new FakeCherry;
-    auto* twin = new FakeCherry;  // OpenRGB 1.0rc2 lists this keyboard twice
+    auto* twin = new FakeCherry;  // some OpenRGB versions list this keyboard twice
     auto* pad = new FakeLights("Sony DualShock 4", DEVICE_TYPE_GAMEPAD, "HID: /dev/hidraw98", 1);
     auto* board = new FakeLights("Mainboard", DEVICE_TYPE_MOTHERBOARD, "I2C: 1", 4);
-    resources.controllers = {keyboard, twin, pad, board};
+    api.controllers = {keyboard, twin, pad, board};
 
     QPluginLoader loader(argv[1]);
+    {
+        // OpenRGB reads these before it loads the plugin, and skips it without them.
+        const QJsonObject meta = loader.metaData().value("MetaData").toObject();
+        check(meta.value("OpenRGBPluginAPIVersion").toInt() == OPENRGB_PLUGIN_API_VERSION &&
+                  meta.contains("Id") && meta.contains("Name") && meta.contains("VersionStr"),
+              "metadata OpenRGB reads first");
+    }
     QObject* instance = loader.instance();
     check(instance != nullptr, "the plugin loads");
     if (!instance) {
@@ -342,13 +411,16 @@ int main(int argc, char** argv)
     }
     auto* plugin = qobject_cast<OpenRGBPluginInterface*>(instance);
     check(plugin && plugin->GetPluginAPIVersion() == OPENRGB_PLUGIN_API_VERSION,
-          "API version 4");
+          "API version 5");
+    if (!plugin)
+        return 1;
+    api.plugin = plugin;
     const OpenRGBPluginInfo info = plugin->GetPluginInfo();
     check(info.Label == "Rocket League" && info.Location == OPENRGB_PLUGIN_LOCATION_TOP,
           "a top-level \"Rocket League\" tab");
 
-    resources.percent = 40;  // OpenRGB is still looking for devices
-    plugin->Load(&resources);
+    api.percent = 40;  // OpenRGB is still looking for devices
+    plugin->Load(&api);
     QWidget* tab = plugin->GetWidget();
     QMenu* menu = plugin->GetTrayMenu();
     check(tab && menu && !menu->actions().isEmpty(), "tab and tray menu");
@@ -357,33 +429,33 @@ int main(int argc, char** argv)
     wait(300);
     check(keyboard->modeWrites == 0 && keyboard->ledWrites == 0,
           "waits until OpenRGB has found all devices");
-    resources.EndDetection();
+    api.EndDetection();
     wait(300);
-    check(keyboard->active_mode == 1 && keyboard->ledWrites == 0,
+    check(keyboard->GetActiveMode() == 1 && keyboard->ledWrites == 0,
           "keyboard untouched before a match");
+    check(api.logLines > 0, "log lines go to OpenRGB's log");
     snapshot(tab, pictures + "/1-before-match.png");
 
     waitFor([&] { return game.connected(); }, 5000);
     check(game.connected(), "connects to the game");
     game.sendUntil("UpdateState", 3);
-    waitFor([&] { return keyboard->active_mode == 0; }, 3000);
+    waitFor([&] { return keyboard->GetActiveMode() == 0; }, 3000);
     wait(300);
-    check(keyboard->active_mode == 0, "switches the keyboard to per-key colours");
-    check(keyboard->colors[100] == rgb(0xFF5000), "orange team colour");
-    check(rgb(0x0040FF) == 0xFF4000 && keyboard->colors[100] == 0x0050FF,
+    check(keyboard->GetActiveMode() == 0, "switches the keyboard to per-key colours");
+    check(keyboard->GetColor(100) == rgb(0xFF5000), "orange team colour");
+    check(rgb(0x0040FF) == 0xFF4000 && keyboard->GetColor(100) == 0x0050FF,
           "colours in OpenRGB's byte order");
-    check(keyboard->colors[12] == rgb(0xFFFF00) && keyboard->colors[30] == rgb(0xFFFF00) &&
-              keyboard->colors[36] == rgb(0x000000) && keyboard->colors[78] == rgb(0x000000),
+    check(keyboard->GetColor(12) == rgb(0xFFFF00) && keyboard->GetColor(30) == rgb(0xFFFF00) &&
+              keyboard->GetColor(36) == rgb(0x000000) && keyboard->GetColor(78) == rgb(0x000000),
           "boost bar at 33: F1 to F4 of F1 to F12");
-    check(keyboard->colors[19] == rgb(0x0040FF) && keyboard->colors[117] == rgb(0xFF5000),
+    check(keyboard->GetColor(19) == rgb(0x0040FF) && keyboard->GetColor(117) == rgb(0xFF5000),
           "score 3 : 6 on the number row and the numpad");
-    check(twin->ledWrites == 0 && twin->active_mode == 1, "the twin entry is left alone");
-    check(pad->ledWrites > 0 && pad->colors[0] != 0, "the game controller lights up too");
+    check(twin->ledWrites == 0 && twin->GetActiveMode() == 1, "the twin entry is left alone");
+    check(pad->ledWrites > 0 && pad->GetColor(0) != 0, "the game controller lights up too");
     check(board->ledWrites == 0, "other devices are left alone until switched on");
-    check((keyboard->flags & CONTROLLER_FLAG_RESET_BEFORE_UPDATE) &&
-              (pad->flags & CONTROLLER_FLAG_RESET_BEFORE_UPDATE) &&
-              !(board->flags & CONTROLLER_FLAG_RESET_BEFORE_UPDATE),
-          "OpenRGB keeps requests made while it sends, on the devices drawn on");
+    wait(1000);
+    check(keyboard->modeWrites >= 2,
+          "the mode goes again shortly after a change, in case OpenRGB dropped it");
     {
         int controllers = 0;
         for (QCheckBox* box : tab->findChildren<QCheckBox*>())
@@ -393,7 +465,7 @@ int main(int argc, char** argv)
     {
         // Finding the twin can reset the keyboard: all is sent again after detection.
         const int modes = keyboard->modeWrites, leds = keyboard->ledWrites;
-        resources.EndDetection();
+        api.EndDetection();
         wait(500);
         check(keyboard->modeWrites > modes && keyboard->ledWrites > leds,
               "sends mode and colours again after device detection");
@@ -418,7 +490,7 @@ int main(int argc, char** argv)
         previews[7]->click();  // stop
         wait(300);
     }
-    check(keyboard->colors[100] == rgb(0xFF5000), "back to the match after the preview");
+    check(keyboard->GetColor(100) == rgb(0xFF5000), "back to the match after the preview");
     for (QCheckBox* box : tab->findChildren<QCheckBox*>())
         if (box->text().startsWith("Advanced"))
             box->setChecked(true);
@@ -442,7 +514,7 @@ int main(int argc, char** argv)
         }
         check(scoreHidden, "no score settings for the controller");
         QFile saved(config.path() + "/plugins/settings/RocketLeagueRGB.json");
-        saved.open(QIODevice::ReadOnly);
+        check(saved.open(QIODevice::ReadOnly), "settings saved");
         const QJsonObject devices =
             QJsonDocument::fromJson(saved.readAll()).object().value("devices").toObject();
         bool padOff = false, keyboardOff = false;
@@ -455,43 +527,40 @@ int main(int argc, char** argv)
     }
     snapshot(tab, pictures + "/6-controller.png");
 
-    // Off in the tray menu: the user's own lighting comes back.
+    // Off in the tray menu: the keyboard gets OpenRGB's start profile, the
+    // controller (not in the profile) what it showed before.
     const int writes = keyboard->ledWrites;
     menu->actions()[0]->trigger();
     wait(300);
-    check(keyboard->active_mode == 1 && keyboard->colors[100] == ToRGBColor(10, 20, 30),
-          "tray switch off restores the user's lighting");
-    check(pad->colors[0] == 0, "and the controller's"); 
+    check(keyboard->GetActiveMode() == 1 && keyboard->GetColor(100) == ToRGBColor(1, 2, 3) &&
+              keyboard->GetModeColor(1, 0) == ToRGBColor(0, 0, 255),
+          "tray switch off gives the keyboard its part of the start profile");
+    check(pad->GetColor(0) == 0, "and the controller what it showed before");
     game.sendUntil("UpdateState", 5);
     wait(500);
-    check(keyboard->active_mode == 1 && keyboard->ledWrites == writes,
+    check(keyboard->GetActiveMode() == 1 && keyboard->ledWrites == writes,
           "nothing is written while off");
     menu->actions()[0]->trigger();
     wait(500);
-    check(keyboard->active_mode == 0, "on again: the match is back");
+    check(keyboard->GetActiveMode() == 0, "on again: the match is back");
 
     // OpenRGB rescans: the old controllers go away, new ones come.
     wait(3000);  // let the goal flashes end
-    auto* reborn = new FakeCherry;
-    reborn->active_mode = 0;  // OpenRGB's default; the keyboard may run something else
-    resources.Rescan({reborn});
-    delete keyboard;
-    delete twin;
-    delete pad;
-    delete board;
+    auto* reborn = new FakeCherry(0);  // OpenRGB's default; the keyboard may run something else
+    keyboard = nullptr;
+    twin = nullptr;
+    pad = nullptr;
+    board = nullptr;
+    api.Rescan({reborn});
     wait(600);
-    check(reborn->active_mode == 0 && reborn->colors[100] == rgb(0xFF5000),
+    check(reborn->GetActiveMode() == 0 && reborn->GetColor(100) == rgb(0xFF5000),
           "follows the keyboard through a rescan");
     check(reborn->modeWrites >= 1, "sends the per-key mode even if OpenRGB thinks it is set");
 
     plugin->Unload();
     wait(300);
-    check(reborn->active_mode == 0 && reborn->modeWrites >= 2,
-          "unloading sends the user's mode again");
-    check(!(reborn->flags & CONTROLLER_FLAG_RESET_BEFORE_UPDATE),
-          "unloading takes the plugin's OpenRGB flag off again");
-    check(resources.listCallbacks.empty() && resources.startCallbacks.empty(),
-          "callbacks removed");
+    check(reborn->GetActiveMode() == 1 && reborn->GetColor(100) == ToRGBColor(1, 2, 3),
+          "unloading gives the keyboard back its profile");
     check(loader.unload(), "the library unloads");
     delete reborn;
     std::printf("%s\n", failures ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED");

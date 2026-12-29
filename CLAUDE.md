@@ -2,10 +2,12 @@
 
 ## What this is
 
-RocketLeagueRGB is an OpenRGB plugin (C++17, Qt 5) that turns Rocket League
+RocketLeagueRGB is an OpenRGB plugin (C++17, Qt 6) that turns Rocket League
 match events (from the game's official local Stats API) into effects on RGB
 devices. Linux first: Fedora with KDE Wayland, Rocket League through
-Steam/Proton, OpenRGB 1.0rc2. It draws on several devices at once (e.g. a
+Steam/Proton, OpenRGB 1.1 (plugin API 5; release 0.2.0 was the last for
+OpenRGB 1.0rc2). A Windows build runs in `.github/workflows/windows.yml`
+(MSVC 2022, Qt 6.8.3, like OpenRGB 1.1's own Windows build). It draws on several devices at once (e.g. a
 keyboard and a game controller's light bar): `App` keeps one engine and
 player per device in use. Tested devices and their quirks: `docs/devices/`.
 
@@ -18,43 +20,58 @@ repository and is not to be kept in step.
   OpenRGB side. Build and test: see `README.md`. Run `ctest` (with
   `QT_QPA_PLATFORM=offscreen`) before committing; the `plugin` test needs
   `OPENRGB_DIR`.
-- Build against the OpenRGB source of the version that runs (Fedora 44:
-  commit 74cbdcc, fetched by `scripts/get-openrgb.sh`); class layouts must
+- Build against the OpenRGB source of the version that runs (OpenRGB 1.1:
+  commit 8e16de2, fetched by `scripts/get-openrgb.sh`); the interfaces must
   match.
 
 ## OpenRGB rules
 
-- The `openrgb` program exports no symbols. Use only virtual functions and
-  fields of OpenRGB's classes (`RGBController`, `ResourceManagerInterface`,
-  `ProfileManager`, `SettingsManager`), never their other functions or
-  `mode`/`zone` constructors. `nm -DC --undefined-only` on the `.so` must show
-  no OpenRGB names.
+- The `openrgb` program exports no symbols. Use only the virtual functions of
+  `OpenRGBPluginAPIInterface` and `RGBControllerInterface`, never OpenRGB's
+  other functions or `mode`/`zone` constructors. `nm -DC --undefined-only` on
+  the `.so` must show no OpenRGB names. Don't use `SetDeviceDescriptionJSON`:
+  it returns a new object the interface can't delete.
+- OpenRGB 1.1 reads the plugin's Qt metadata (`RocketLeagueRGB.json`, made
+  from `src/plugin/RocketLeagueRGB.json.in`) before loading it, and skips a
+  plugin without `OpenRGBPluginAPIVersion` and `Id` ("does not have a MetaData
+  field" in OpenRGB's log).
 - OpenRGB calls `Unload()` when its window closes and on suspend, then unloads
   the library and later makes a new plugin object. Delete the widget in
   `Unload()`; keep the tray menu (OpenRGB still reads it) but disconnect it.
-- Device callbacks come from other threads, before controllers are deleted.
+- `ResourceManagerUpdated` etc. come from other threads.
+  `DEVICE_LIST_UPDATED` comes before controllers are deleted (rescan, unplug):
+  drop pointers that are gone right there, under the lock.
 - Don't take a device before device detection has finished
   (`GetDetectionPercent() < 100`). Finding a device can reset another (some
-  devices are listed twice), so everything is sent again on detection end.
+  devices are listed twice, in 1.1 too), so everything is sent again on
+  detection end.
 - OpenRGB's device thread clears its UpdateMode/UpdateLEDs request flags
   after sending, so a request made while it sends is lost (effects off and on
-  quickly left the profile's mode on). The plugin sets the public
-  `CONTROLLER_FLAG_RESET_BEFORE_UPDATE` on devices it draws on (cleared first,
-  then sent) and takes it off when it unloads.
+  quickly left the profile's mode on). In API 5 plugins can't set
+  `CONTROLLER_FLAG_RESET_BEFORE_UPDATE` (fields are protected), so after a
+  mode change the plugin sends the mode (and per-LED colours) once more about
+  500 ms later (`OpenRGBDevice::settle`).
 - Some devices miss the mode sent when they are taken over (the keyboard did,
-  after a profile's hardware mode had been on for minutes): the mode goes
-  again with every picture for 3 s, and the first picture once more after 1 s.
+  after a profile's hardware mode had been on for minutes): the first picture
+  goes once more after 1 s.
 - OpenRGB doesn't read a device's mode from the hardware. Without a loaded
   profile, its `active_mode` is a guess: always send the mode when taking over.
-  To give the device back, the plugin loads the device's part of an OpenRGB
-  profile (`LoadProfileToList` + `LoadDeviceFromListWithOptions`).
+  To give the device back, the plugin reads the device's part of an OpenRGB
+  profile from `<config>/profiles/*.json` and applies it through the
+  interface, matching devices like OpenRGB's ProfileManager does
+  (`LoadProfile` in the API would load every device). OpenRGB's start profile
+  is in `GetSettings("ProfileManager")["open_profile"]`.
 - OpenRGB keeps colours as 0x00BBGGRR. Its `ToRGBColor` macro doesn't bracket
   its arguments; convert by hand.
 - moc can't read some raw string literals (`R"(...)"`): it then writes an empty
   `.moc` file and linking fails with "undefined vtable". Use plain strings in
   files with `Q_OBJECT`.
-- Logs: `qInfo` lines starting with `[RocketLeagueRGB]` go to journald when
+- Logs: `qInfo` lines starting with `[RocketLeagueRGB]` go to OpenRGB's log
+  (`~/.config/OpenRGB/logs`) through `LogEntry`, and to journald when
   OpenRGB isn't started from a terminal.
+- `tests/plugin_host.cpp` loads the plugin with a fake API and fake devices
+  built on OpenRGB's `RGBController.cpp` (with small LogManager and
+  StringUtils stand-ins). Fakes must call `Shutdown()` in their destructor.
 
 ## Conventions
 

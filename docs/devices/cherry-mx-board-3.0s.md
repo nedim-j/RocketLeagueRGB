@@ -4,7 +4,7 @@
 |---|---|
 | Type | Keyboard, full size, per-key RGB |
 | USB ID | `046a:0079` |
-| Tried with | OpenRGB 1.0rc2 (Fedora 44, commit 74cbdcc) |
+| Tried with | OpenRGB 1.0rc2 and 1.1 (Fedora 44) |
 | Status | Tested in real matches |
 
 ## In OpenRGB
@@ -12,7 +12,7 @@
 - OpenRGB names its lights "Keyboard LED 1" and so on, with a 6 × 21 matrix.
   The plugin knows its keys from a built-in table (`src/core/Layout.cpp`).
 - It has a per-key mode named "Custom".
-- OpenRGB 1.0rc2 lists this keyboard twice, once per USB interface. The plugin
+- OpenRGB (1.0rc2 and 1.1) lists this keyboard twice, once per USB interface. The plugin
   uses one entry and leaves the other alone.
 - Finding the second entry can reset the keyboard's lighting. So the plugin
   waits until OpenRGB has found all devices, then sends everything again.

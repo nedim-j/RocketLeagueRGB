@@ -1,0 +1,43 @@
+name: Windows
+
+# Builds the plugin for OpenRGB 1.1 on Windows, the way OpenRGB 1.1 itself is
+# built there: MSVC 2022, 64-bit, Qt 6.8.3. The DLL is kept as an artifact.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # windows-latest has Visual Studio 2026; OpenRGB 1.1 is built with 2022.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          cache: true
+      - name: OpenRGB source
+        shell: bash
+        run: scripts/get-openrgb.sh
+      - name: Configure
+        shell: bash
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOPENRGB_DIR="$PWD/third_party/OpenRGB"
+      - run: cmake --build build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RocketLeagueRGB-windows
+          path: build/libRocketLeagueRGB.dll
+          if-no-files-found: error
+      - run: ctest --test-dir build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen

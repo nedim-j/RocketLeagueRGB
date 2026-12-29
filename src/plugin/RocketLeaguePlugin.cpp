@@ -2,15 +2,18 @@
 
 #include "App.h"
 #include "OpenRGBDevice.h"
-#include "RGBController.h"
-#include "ResourceManagerInterface.h"
+#include "ProfileManager.h"
+#include "RGBControllerInterface.h"
+#include "ResourceManagerCallback.h"
 #include "RocketLeagueTab.h"
+#include "SettingsManager.h"
 
 #include <QAction>
 #include <QCoreApplication>
 #include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
+#include <atomic>
 
 #ifndef RLRGB_VERSION
 #define RLRGB_VERSION "dev"
@@ -37,9 +40,39 @@ QImage icon(int size)
     return image;
 }
 
+// The plugin's log lines also go to OpenRGB's log file (on Windows the only
+// place to find them). LL_INFO etc. in OpenRGB's LogManager.h.
+constexpr unsigned int LOG_ERROR = 1, LOG_WARNING = 2, LOG_INFO = 3;
+std::atomic<OpenRGBPluginAPIInterface*> logApi{nullptr};
+QtMessageHandler previousHandler = nullptr;
+
+void forwardLog(QtMsgType type, const QMessageLogContext& context, const QString& message)
+{
+    OpenRGBPluginAPIInterface* api = logApi.load();
+    if (api && message.startsWith("[RocketLeagueRGB]")) {
+        const unsigned int level = type == QtCriticalMsg || type == QtFatalMsg ? LOG_ERROR
+                                   : type == QtWarningMsg                      ? LOG_WARNING
+                                                                               : LOG_INFO;
+        api->LogEntry("RocketLeagueRGB", 0, level, "%s", message.toUtf8().constData());
+    }
+    if (previousHandler)
+        previousHandler(type, context, message);
+}
+
+constexpr int SETTLE_MS = 500;
+
 }  // namespace
 
-RocketLeaguePlugin::RocketLeaguePlugin() = default;
+RocketLeaguePlugin::RocketLeaguePlugin()
+{
+    m_settle.setSingleShot(true);
+    m_settle.setInterval(SETTLE_MS);
+    connect(&m_settle, &QTimer::timeout, this, [this] {
+        std::lock_guard<std::mutex> lock(m_devicesMutex);
+        for (auto& device : m_devices)
+            device->settle();
+    });
+}
 
 RocketLeaguePlugin::~RocketLeaguePlugin()
 {
@@ -61,6 +94,7 @@ OpenRGBPluginInfo RocketLeaguePlugin::GetPluginInfo()
     info.Label = "Rocket League";
     info.TabIconString = "";
     info.TabIcon = icon(16);
+    info.ProtocolVersion = 0;  // no SDK commands
     return info;
 }
 
@@ -69,10 +103,19 @@ unsigned int RocketLeaguePlugin::GetPluginAPIVersion()
     return OPENRGB_PLUGIN_API_VERSION;
 }
 
-void RocketLeaguePlugin::Load(ResourceManagerInterface* resources)
+unsigned char* RocketLeaguePlugin::OnSDKCommand(unsigned int, unsigned char*, unsigned int* size)
 {
-    m_resources = resources;
-    const filesystem::path dir = resources->GetConfigurationDirectory();
+    if (size)
+        *size = 0;
+    return nullptr;
+}
+
+void RocketLeaguePlugin::Load(OpenRGBPluginAPIInterface* api)
+{
+    m_api = api;
+    logApi = api;
+    previousHandler = qInstallMessageHandler(forwardLog);
+    const filesystem::path dir = api->GetConfigurationDirectory();
     const QString settings = QString::fromStdString((dir / "plugins" / "settings").generic_u8string()) +
                              "/RocketLeagueRGB.json";
     m_app = std::make_unique<rl::App>(settings);
@@ -84,10 +127,6 @@ void RocketLeaguePlugin::Load(ResourceManagerInterface* resources)
         if (m_app)
             m_app->shutdown();
     });
-
-    resources->RegisterDetectionStartCallback(&RocketLeaguePlugin::onDetectionStart, this);
-    resources->RegisterDeviceListChangeCallback(&RocketLeaguePlugin::onDeviceListChanged, this);
-    resources->RegisterDetectionEndCallback(&RocketLeaguePlugin::onDetectionEnd, this);
     refreshDevices();
     m_app->start();
 }
@@ -122,14 +161,9 @@ QMenu* RocketLeaguePlugin::GetTrayMenu()
 
 void RocketLeaguePlugin::Unload()
 {
-    if (m_resources) {
-        m_resources->UnregisterDetectionStartCallback(&RocketLeaguePlugin::onDetectionStart, this);
-        m_resources->UnregisterDeviceListChangeCallback(&RocketLeaguePlugin::onDeviceListChanged,
-                                                        this);
-        m_resources->UnregisterDetectionEndCallback(&RocketLeaguePlugin::onDetectionEnd, this);
-    }
     if (m_app)
         m_app->shutdown();  // the user's own lighting back
+    m_settle.stop();
     // OpenRGB still looks at the menu after this, so it stays; but nothing in it
     // may point into this library once it is unloaded.
     if (m_toggle)
@@ -140,71 +174,81 @@ void RocketLeaguePlugin::Unload()
         std::lock_guard<std::mutex> lock(m_devicesMutex);
         m_devices.clear();
     }
-    m_resources = nullptr;
-}
-
-// Called by OpenRGB, from any thread, before it deletes its controllers.
-void RocketLeaguePlugin::onDetectionStart(void* self)
-{
-    auto* plugin = static_cast<RocketLeaguePlugin*>(self);
-    std::lock_guard<std::mutex> lock(plugin->m_devicesMutex);
-    for (auto& device : plugin->m_devices)
-        device->detach();
-}
-
-// Called by OpenRGB, from any thread, after its device list changed.
-void RocketLeaguePlugin::onDeviceListChanged(void* self)
-{
-    auto* plugin = static_cast<RocketLeaguePlugin*>(self);
-    {
-        std::lock_guard<std::mutex> lock(plugin->m_devicesMutex);
-        for (auto& device : plugin->m_devices)
-            device->detachIfGone(plugin->m_resources);
+    if (logApi.load()) {
+        qInstallMessageHandler(previousHandler);
+        logApi = nullptr;
     }
-    QMetaObject::invokeMethod(plugin, [plugin] { plugin->refreshDevices(); },
-                              Qt::QueuedConnection);
+    m_api = nullptr;
 }
 
-// Called by OpenRGB, from its detection thread, once all devices are found.
-// Finding a device can reset others (some are found twice), so the devices
-// get everything again.
-void RocketLeaguePlugin::onDetectionEnd(void* self)
+// From OpenRGB, on any thread. A device list update comes before OpenRGB
+// deletes a device: the plugin lets go of it right away.
+void RocketLeaguePlugin::ResourceManagerUpdated(unsigned int reason)
 {
-    auto* plugin = static_cast<RocketLeaguePlugin*>(self);
-    QMetaObject::invokeMethod(
-        plugin,
-        [plugin] {
-            if (!plugin->m_app)
-                return;
-            plugin->refreshDevices();
-            {
-                std::lock_guard<std::mutex> lock(plugin->m_devicesMutex);
-                for (auto& device : plugin->m_devices)
-                    device->resend();
-            }
-            plugin->m_app->redraw();
-        },
-        Qt::QueuedConnection);
+    if (!m_api)
+        return;
+    if (reason == RESOURCEMANAGER_UPDATE_REASON_DEVICE_LIST_UPDATED) {
+        const std::vector<RGBControllerInterface*> list = m_api->GetRGBControllers();
+        {
+            std::lock_guard<std::mutex> lock(m_devicesMutex);
+            for (auto& device : m_devices)
+                device->detachIfGone(list);
+        }
+        QMetaObject::invokeMethod(this, [this] { refreshDevices(); }, Qt::QueuedConnection);
+    } else if (reason == RESOURCEMANAGER_UPDATE_REASON_DETECTION_COMPLETE) {
+        QMetaObject::invokeMethod(this, [this] { afterDetection(); }, Qt::QueuedConnection);
+    }
+}
+
+void RocketLeaguePlugin::ProfileManagerUpdated(unsigned int reason)
+{
+    if (reason == PROFILEMANAGER_UPDATE_REASON_PROFILE_LIST_UPDATED)
+        QMetaObject::invokeMethod(this, [this] { refreshProfile(); }, Qt::QueuedConnection);
+}
+
+void RocketLeaguePlugin::SettingsManagerUpdated(unsigned int reason)
+{
+    if (reason == SETTINGSMANAGER_UPDATE_REASON_SETTINGS_UPDATED)  // e.g. the start profile
+        QMetaObject::invokeMethod(this, [this] { refreshProfile(); }, Qt::QueuedConnection);
+}
+
+// Once all devices are found. Finding a device can reset others (some are
+// found twice), and OpenRGB may have loaded a profile: everything again.
+void RocketLeaguePlugin::afterDetection()
+{
+    if (!m_app)
+        return;
+    refreshDevices();
+    {
+        std::lock_guard<std::mutex> lock(m_devicesMutex);
+        for (auto& device : m_devices)
+            device->resend();
+    }
+    m_app->redraw();
 }
 
 void RocketLeaguePlugin::refreshDevices()
 {
-    if (!m_resources || !m_app)
+    if (!m_api || !m_app)
         return;
-    // Wait until OpenRGB has found every device (onDetectionEnd).
-    if (m_resources->GetDetectionPercent() < 100)
+    // Wait until OpenRGB has found every device (afterDetection).
+    if (m_api->GetDetectionPercent() < 100)
         return;
-    const std::vector<RGBController*> found = OpenRGBDevice::usable(m_resources);
+    const std::vector<RGBControllerInterface*> found = OpenRGBDevice::usable(m_api);
     std::vector<rl::AvailableDevice> available;
     {
         std::lock_guard<std::mutex> lock(m_devicesMutex);
-        for (RGBController* c : found) {
+        for (RGBControllerInterface* c : found) {
             auto same = std::find_if(m_devices.begin(), m_devices.end(),
                                      [c](const auto& d) { return d->controller() == c; });
             OpenRGBDevice* device = same != m_devices.end() ? same->get() : nullptr;
             if (!device) {
                 m_devices.push_back(std::make_unique<OpenRGBDevice>(c));
                 device = m_devices.back().get();
+                device->onModeChange([this] {
+                    QMetaObject::invokeMethod(this, [this] { m_settle.start(); },
+                                              Qt::QueuedConnection);
+                });
             }
             available.push_back({device, OpenRGBDevice::describe(c)});
         }
@@ -229,7 +273,7 @@ OpenRGBDevice* RocketLeaguePlugin::deviceById(const QString& id) const
 {
     std::lock_guard<std::mutex> lock(m_devicesMutex);
     for (const auto& d : m_devices) {
-        RGBController* c = d->controller();
+        RGBControllerInterface* c = d->controller();
         if (c && rl::deviceId(OpenRGBDevice::describe(c)) == id)
             return d.get();
     }
@@ -239,20 +283,23 @@ OpenRGBDevice* RocketLeaguePlugin::deviceById(const QString& id) const
 // Which OpenRGB profile gives each device its lighting back after a match.
 void RocketLeaguePlugin::refreshProfile()
 {
-    if (!m_resources || !m_app)
+    if (!m_api || !m_app)
         return;
-    const QString start = OpenRGBDevice::startProfile(m_resources);
+    const QString profilesDir =
+        QString::fromStdString((m_api->GetConfigurationDirectory() / "profiles").generic_u8string());
+    const std::vector<RGBControllerInterface*> all = m_api->GetRGBControllers();
+    const QString start = OpenRGBDevice::startProfile(m_api);
     const QString choice = m_app->settings().afterGame;
-    QStringList all;
+    QStringList everything;
     std::lock_guard<std::mutex> lock(m_devicesMutex);
     for (auto& device : m_devices) {
-        RGBController* c = device->controller();
+        RGBControllerInterface* c = device->controller();
         if (!c)
             continue;
-        const QStringList profiles = OpenRGBDevice::profilesWith(m_resources, c);
+        const QStringList profiles = OpenRGBDevice::profilesWith(profilesDir, c, all);
         for (const QString& p : profiles)
-            if (!all.contains(p))
-                all << p;
+            if (!everything.contains(p))
+                everything << p;
         QString profile = profiles.contains(start) ? start
                           : profiles.isEmpty()     ? QString()
                                                    : profiles.front();
@@ -262,14 +309,15 @@ void RocketLeaguePlugin::refreshProfile()
             profile = choice;
         const QString id = rl::deviceId(OpenRGBDevice::describe(c));
         if (!m_profiles.contains(id) || m_profiles.value(id) != profile)
-            qInfo("[RocketLeagueRGB] after a match, %s gets %s", c->name.c_str(),
+            qInfo("[RocketLeagueRGB] after a match, %s gets %s", c->GetName().c_str(),
                   profile.isEmpty() ? "what OpenRGB showed before"
                                     : qPrintable("the profile \"" + profile + "\""));
         m_profiles[id] = profile;
-        device->setProfile(m_resources, profile.toStdString());
+        device->setProfile(profilesDir, profile, all);
     }
+    everything.sort();
     if (m_tab)
-        m_tab->setProfiles(all, start);
+        m_tab->setProfiles(everything, start);
 }
 
 void RocketLeaguePlugin::refreshProblems()
@@ -280,9 +328,10 @@ void RocketLeaguePlugin::refreshProblems()
     std::lock_guard<std::mutex> lock(m_devicesMutex);
     for (auto& device : m_devices) {
         const QString problem = device->problem();
-        RGBController* c = device->controller();
-        if (!problem.isEmpty() && c && m_app->inUse().contains(rl::deviceId(OpenRGBDevice::describe(c))))
-            problems << QString::fromStdString(c->name) + ": " + problem;
+        RGBControllerInterface* c = device->controller();
+        if (!problem.isEmpty() && c &&
+            m_app->inUse().contains(rl::deviceId(OpenRGBDevice::describe(c))))
+            problems << QString::fromStdString(c->GetName()) + ": " + problem;
     }
     m_tab->setDeviceProblem(problems.join(' '));
 }

@@ -1,7 +1,8 @@
-// A device, through OpenRGB's RGBController.
+// A device, through OpenRGB's RGBControllerInterface (OpenRGB 1.1, plugin
+// API 5).
 //
-// Only virtual functions and plain fields of RGBController are used: the
-// OpenRGB program exports no symbols for a plugin to link against.
+// Only virtual functions of OpenRGB's interfaces are used: the OpenRGB
+// program exports no symbols for a plugin to link against.
 #pragma once
 
 #include "App.h"
@@ -10,75 +11,75 @@
 #include <QString>
 #include <QStringList>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
 
-class RGBController;
-class ResourceManagerInterface;
+class RGBControllerInterface;
+class OpenRGBPluginAPIInterface;
 
 class OpenRGBDevice : public rl::Device {
 public:
-    explicit OpenRGBDevice(RGBController* controller = nullptr);
-    ~OpenRGBDevice() override;
+    explicit OpenRGBDevice(RGBControllerInterface* controller = nullptr);
+    ~OpenRGBDevice() override = default;
 
     bool show(const rl::Paint& paint) override;
     bool restore() override;
 
-    // Draw on another device from now on (nullptr: none).
-    void attach(RGBController* controller);
-    // OpenRGB is about to delete the controller: forget it, touch nothing.
-    void detach();
-    // Forget the controller if OpenRGB no longer lists it.
-    void detachIfGone(ResourceManagerInterface* resources);
-    RGBController* controller() const;
-    // After a match, load the device's part of this OpenRGB profile ("" for
-    // none: then the mode and colours OpenRGB had before come back).
-    void setProfile(ResourceManagerInterface* resources, const std::string& profile);
+    // OpenRGB is about to delete controllers: forget ours, touching nothing,
+    // if it is not in this list of OpenRGB's.
+    void detachIfGone(const std::vector<RGBControllerInterface*>& controllers);
+    RGBControllerInterface* controller() const;
+    // After a match, put the device's part of this OpenRGB profile back
+    // (empty: none; then the mode and colours OpenRGB had before come back).
+    // all: OpenRGB's devices, to tell twins apart.
+    void setProfile(const QString& profilesDir, const QString& profile,
+                    const std::vector<RGBControllerInterface*>& all);
     // The device was reset elsewhere: send the mode again with the next picture.
     void resend();
+    // Called when the plugin changed the device's mode (see settle()).
+    void onModeChange(std::function<void()> callback);
+    // OpenRGB's device thread forgets a request made while it is still
+    // sending the one before. Shortly after a mode change, this asks it to
+    // send the device's current mode and colours once more.
+    void settle();
     QString problem() const;  // why the last write failed, for the user
     // The colours the device has now, as 0xRRGGBB.
     std::vector<rl::Rgb> colors() const;
 
-    static rl::DeviceInfo describe(RGBController* controller);
-    static QString name(RGBController* controller);
-    static QString location(RGBController* controller);
+    static rl::DeviceInfo describe(RGBControllerInterface* controller);
     // Devices that can be set light by light, once each (OpenRGB can list
-    // one twice with the same location).
-    static std::vector<RGBController*> usable(ResourceManagerInterface* resources);
-    // OpenRGB's profiles that hold this device.
-    static QStringList profilesWith(ResourceManagerInterface* resources, RGBController* controller);
-    // The profile OpenRGB loads when it starts, or empty.
-    static QString startProfile(ResourceManagerInterface* resources);
+    // one twice with the same location). Hidden devices are left out.
+    static std::vector<RGBControllerInterface*> usable(OpenRGBPluginAPIInterface* api);
+    // OpenRGB's profiles (in profilesDir) that hold this device.
+    static QStringList profilesWith(const QString& profilesDir,
+                                    RGBControllerInterface* controller,
+                                    const std::vector<RGBControllerInterface*>& all);
+    // The profile OpenRGB loads when it opens, or empty.
+    static QString startProfile(OpenRGBPluginAPIInterface* api);
 
 private:
     int perLedMode() const;
+    bool perLed(int mode) const;
+    void setMode(int mode);
     bool loadProfile();
     bool restoreKernelColor();
-    void forgetController();
 
     mutable std::mutex m_mutex;
-    RGBController* m_controller;
+    RGBControllerInterface* m_controller;
     bool m_taken = false;
     int m_savedMode = 0;
-    int m_mode = 0;  // the per-key mode in use while taken
+    std::vector<int> m_savedZoneModes;
     std::vector<unsigned int> m_savedColors;
+    int m_mode = 0;  // the per-LED mode in use while taken
     QString m_problem;
-    ResourceManagerInterface* m_resources = nullptr;
-    std::string m_profile;
+    QString m_profilesDir;
+    QString m_profile;
+    int m_twinIndex = 0;  // devices of the same name before it in OpenRGB's list
     bool m_resend = false;
-    // Some devices miss the mode sent when taking them over (seen after a
-    // profile's hardware mode had been on for minutes): it is sent again
-    // with every picture for a few seconds.
-    static constexpr std::chrono::seconds MODE_AGAIN_FOR{3};
-    std::chrono::steady_clock::time_point m_takenAt;
-    // OpenRGB's device thread clears its "send the mode" and "send the
-    // colours" requests after sending, so a request made while it sends is
-    // lost: switching effects off and on quickly left the old mode on. With
-    // CONTROLLER_FLAG_RESET_BEFORE_UPDATE it clears them before sending. Set
-    // on devices the plugin draws on; taken off again when the plugin goes.
-    bool m_addedResetFlag = false;
+    std::function<void()> m_onModeChange;
+    std::chrono::steady_clock::time_point m_modeChangedAt;
     // The colour Linux gave the device's lights (a game controller's light
     // bar), read when taking it over; -1 if there is none.
     long m_kernelColor = -1;

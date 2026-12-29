@@ -5,7 +5,7 @@ all welcome.
 
 ## Development setup
 
-You need CMake, a C++17 compiler and Qt 5 (see the README's
+You need CMake, a C++17 compiler and Qt 6 (see the README's
 [Build](README.md#build) section for packages).
 
 ```sh
