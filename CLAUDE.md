@@ -63,6 +63,10 @@ repository and is not to be kept in step.
   is in `GetSettings("ProfileManager")["open_profile"]`.
 - OpenRGB keeps colours as 0x00BBGGRR. Its `ToRGBColor` macro doesn't bracket
   its arguments; convert by hand.
+- OpenRGB's Windows build ships no Qt Network (`windeployqt --no-network`):
+  a plugin linking it doesn't load ("not compatible" in the plugin list). The
+  core and plugin use only Qt Core, Gui and Widgets; `TcpSocket` talks to the
+  game on the system's sockets. Only tests may use Qt Network.
 - moc can't read some raw string literals (`R"(...)"`): it then writes an empty
   `.moc` file and linking fails with "undefined vtable". Use plain strings in
   files with `Q_OBJECT`.

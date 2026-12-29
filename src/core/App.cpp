@@ -393,7 +393,13 @@ QString App::gameFile() const
 {
     if (!m_settings.gameFile.isEmpty() && QFile::exists(m_settings.gameFile))
         return m_settings.gameFile;
-    return game::findSettings();
+    return m_findGame();
+}
+
+void App::setGameChecks(std::function<QString()> find, std::function<bool()> running)
+{
+    m_findGame = std::move(find);
+    m_gameRunning = std::move(running);
 }
 
 game::Result App::setUp()
@@ -401,7 +407,7 @@ game::Result App::setUp()
     const QString path = gameFile();
     if (path.isEmpty())
         return {false, "Rocket League was not found. This works for Steam games for now."};
-    if (game::running())
+    if (m_gameRunning())
         return {false, "Close Rocket League first, then press Set up again. The game would "
                        "overwrite the change."};
     game::Result result = game::enable(path, m_settings.packetRate);
@@ -413,7 +419,7 @@ game::Result App::setUp()
 game::Result App::undo()
 {
     const QString path = gameFile();
-    if (!path.isEmpty() && QFile::exists(path + ".bak") && game::running())
+    if (!path.isEmpty() && QFile::exists(path + ".bak") && m_gameRunning())
         return {false, "Close Rocket League first, then press Undo again."};
     game::Result result =
         path.isEmpty() ? game::Result{true, "Rocket League was not found, so the game's file "

@@ -243,21 +243,19 @@ is a real, anonymised match.
 | `app` | On/off, previews, choosing a player, Set up and Undo together |
 | `plugin` | The built plugin, loaded like OpenRGB loads it, with a fake device and the recorded match. Saves pictures of the tab to `build/pictures`. |
 
-`app` fails in `setUpAndUndo` while Rocket League is running: Set up refuses to
-change the game's file then.
-
 ## How it's built
 
 | Folder | Contents |
 |---|---|
-| `src/core` | Everything without OpenRGB: effect engine, player, Stats API client, game setup, settings, device layouts. Qt Core and Qt Network only. |
+| `src/core` | Everything without OpenRGB: effect engine, player, Stats API client, game setup, settings, device layouts. Qt Core only. |
 | `src/plugin` | The OpenRGB side: the plugin, the tab, the device picture, writing to devices |
 | `tests` | Qt Test tests, the plugin host, and the recorded match |
 | `docs` | Notes on each device, the roadmap |
 
 Rocket League sends match events to a local WebSocket (`ws://127.0.0.1:49124`).
-The plugin reads them with a small reader of its own (`StatsClient.cpp`), so it
-needs nothing beyond what OpenRGB ships. The engine turns events into effects;
+The plugin reads them with a small reader of its own (`StatsClient.cpp`, on the
+system's sockets in `TcpSocket.cpp`), so it needs nothing beyond what OpenRGB
+ships: Qt Core, Gui and Widgets. The engine turns events into effects;
 the player plays them and limits how often the device is written.
 
 OpenRGB's program exports no functions for plugins to link against. So the

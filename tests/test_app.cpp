@@ -197,17 +197,20 @@ private Q_SLOTS:
 
     void setUpAndUndo()
     {
+        // A game file of the test's own: the real game is never touched.
         QTemporaryDir home;
-        const QByteArray oldHome = qgetenv("HOME");
-        qputenv("HOME", home.path().toUtf8());
-        const QString user = home.path() + "/.local/share/Steam/" + game::PREFIX_FILE;
-        QDir().mkpath(QFileInfo(user).absolutePath());
+        const QString user = home.path() + "/TAStatsAPI.ini";
         {
             QFile ini(user);
             QVERIFY(ini.open(QIODevice::WriteOnly));
             ini.write("[x]\nPacketSendRate=0\n");
         }
         Fixture f([](Settings& s) { s.colors["blue"] = 0x111111; });
+        bool running = true;
+        f.app->setGameChecks([&] { return user; }, [&] { return running; });
+        QVERIFY(!f.app->setUp().ok);  // not while the game runs
+        QVERIFY(!QFile::exists(user + ".bak"));
+        running = false;
         const game::Result r = f.app->setUp();
         QVERIFY2(r.ok, qPrintable(r.message));
         QCOMPARE(f.app->settings().gameFile, user);
@@ -219,18 +222,14 @@ private Q_SLOTS:
         QCOMPARE(f.app->settings().colors.value("blue"), C("blue"));
         QVERIFY(f.app->settings().primaryId.isEmpty());
         QVERIFY(!QFile::exists(f.path));
-        qputenv("HOME", oldHome);
     }
 
     void setUpWithoutTheGame()
     {
-        QTemporaryDir home;
-        const QByteArray oldHome = qgetenv("HOME");
-        qputenv("HOME", home.path().toUtf8());
         Fixture f;
+        f.app->setGameChecks([] { return QString(); }, [] { return false; });
         QVERIFY(!f.app->setUp().ok);
         QVERIFY(f.app->undo().ok);  // nothing to put back, settings still reset
-        qputenv("HOME", oldHome);
     }
 
     void drawsOnKeyboardsAndControllersButNotOnOtherDevices()

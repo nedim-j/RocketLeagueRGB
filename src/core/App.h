@@ -91,6 +91,8 @@ public:
     game::Result setUp();
     game::Result undo();
     QString gameFile() const;  // the file setup changes, or empty
+    // How the game is found and whether it runs; tests use their own.
+    void setGameChecks(std::function<QString()> find, std::function<bool()> running);
 
     void preview(const QString& effect);
     void stopPreview();
@@ -109,6 +111,8 @@ signals:
     void effectStarted(const QString& name);
 
 private:
+    std::function<QString()> m_findGame = [] { return game::findSettings(); };
+    std::function<bool()> m_gameRunning = [] { return game::running(); };
     // One device in use, with its own engine and player.
     struct Output {
         QString id;  // empty: the stand-in when no device is in use

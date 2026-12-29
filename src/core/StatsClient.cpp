@@ -2,7 +2,6 @@
 
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QNetworkProxy>
 #include <QRandomGenerator>
 
 namespace rl {
@@ -164,12 +163,10 @@ void StatsClient::attempt(int source)
     m_buffer.clear();
     m_fragments.clear();
     m_splitter = JsonSplitter();
-    m_socket = new QTcpSocket(this);
-    m_socket->setProxy(QNetworkProxy::NoProxy);
-    connect(m_socket, &QTcpSocket::connected, this, &StatsClient::onConnected);
-    connect(m_socket, &QTcpSocket::readyRead, this, &StatsClient::onReadyRead);
-    connect(m_socket, &QTcpSocket::disconnected, this, &StatsClient::onClosed);
-    connect(m_socket, &QTcpSocket::errorOccurred, this, &StatsClient::onClosed);
+    m_socket = new TcpSocket(this);
+    connect(m_socket, &TcpSocket::connected, this, &StatsClient::onConnected);
+    connect(m_socket, &TcpSocket::readyRead, this, &StatsClient::onReadyRead);
+    connect(m_socket, &TcpSocket::closed, this, &StatsClient::onClosed);
     m_timeout.start(CONNECT_TIMEOUT_MS);
     m_socket->connectToHost(m_host, quint16(m_ports[source]));
 }
@@ -216,7 +213,7 @@ void StatsClient::onConnected()
 
 void StatsClient::onReadyRead()
 {
-    QTcpSocket* socket = m_socket;
+    TcpSocket* socket = m_socket;
     if (!socket)
         return;
     const QByteArray chunk = socket->readAll();
@@ -260,7 +257,7 @@ bool StatsClient::readHandshake()
 
 void StatsClient::readFrames()
 {
-    QTcpSocket* socket = m_socket;
+    TcpSocket* socket = m_socket;
     while (m_socket == socket && m_buffer.size() >= 2) {
         const auto* b = reinterpret_cast<const uchar*>(m_buffer.constData());
         const bool fin = b[0] & 0x80;

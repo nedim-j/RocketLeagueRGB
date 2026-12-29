@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(RocketLeagueRGB VERSION 0.2.0 LANGUAGES CXX)
+project(RocketLeagueRGB VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,7 +12,8 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(OPENRGB_DIR "" CACHE PATH "OpenRGB source tree matching the installed OpenRGB")
 option(RLRGB_TESTS "Build the tests" ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Network Widgets)
+# Only Qt parts every OpenRGB ships: its Windows build leaves out Qt Network.
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Wall -Wextra -Wno-unused-parameter)
@@ -31,9 +32,13 @@ add_library(rlcore STATIC
     src/core/Player.cpp
     src/core/Settings.cpp
     src/core/StatsClient.cpp
+    src/core/TcpSocket.cpp
 )
 target_include_directories(rlcore PUBLIC src/core)
-target_link_libraries(rlcore PUBLIC Qt6::Core Qt6::Network)
+target_link_libraries(rlcore PUBLIC Qt6::Core)
+if(WIN32)
+    target_link_libraries(rlcore PUBLIC ws2_32)
+endif()
 
 if(OPENRGB_DIR)
     if(NOT EXISTS "${OPENRGB_DIR}/OpenRGBPluginInterface.h")
@@ -69,11 +74,12 @@ endif()
 
 if(RLRGB_TESTS)
     enable_testing()
-    find_package(Qt6 REQUIRED COMPONENTS Test)
+    # Tests may use Qt Network for their fake game servers.
+    find_package(Qt6 REQUIRED COMPONENTS Test Network)
     foreach(name engine player stats setup app)
         add_executable(test_${name} tests/test_${name}.cpp tests/helpers.cpp)
         target_include_directories(test_${name} PRIVATE tests)
-        target_link_libraries(test_${name} PRIVATE rlcore Qt6::Test)
+        target_link_libraries(test_${name} PRIVATE rlcore Qt6::Test Qt6::Network)
         target_compile_definitions(test_${name} PRIVATE
             RLRGB_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
         add_test(NAME ${name} COMMAND test_${name})

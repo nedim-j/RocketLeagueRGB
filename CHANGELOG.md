@@ -10,6 +10,8 @@ All notable changes are listed here. The format follows
 
 - Needs OpenRGB 1.1 (plugin API 5) and Qt 6. For OpenRGB 1.0, use 0.2.0.
 - Log lines go to OpenRGB's own log too.
+- Talks to the game on the system's sockets instead of Qt Network, which
+  OpenRGB's Windows build doesn't include.
 - After a match, the device's part of an OpenRGB profile is read from the
   profile file.
 - A changed mode is sent again shortly after, as OpenRGB can drop a request

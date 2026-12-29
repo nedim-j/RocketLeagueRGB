@@ -8,8 +8,9 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
-#include <QTcpSocket>
 #include <QTimer>
+#include "TcpSocket.h"
+
 #include <optional>
 #include <utility>
 
@@ -70,7 +71,7 @@ private:
     int m_retryMs = 3000;
     bool m_running = false;
 
-    QTcpSocket* m_socket = nullptr;
+    TcpSocket* m_socket = nullptr;
     QTimer m_timeout;
     QTimer m_retry;
     int m_source = WebSocket;
